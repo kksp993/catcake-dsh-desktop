@@ -1,0 +1,24 @@
+{
+  "exe": "engine/strata-q4-lite.exe",
+  "cwd": ".",
+  "args": [
+    "--model", "models/Qwen4-35B-A3B-Compact.strata",
+    "--ple-gguf", "models/Qwen4-35B-A3B-PLE-Q8_0.gguf",
+    "--max-ctx", "131072",
+    "--kv", "int8",
+    "--device", "0",
+    "--mtp", "models/Qwen4-35B-A3B-MTP.strata",
+    "--spec", "2"
+  ],
+  "tokenizer": "prepared/tokenizer",
+  "model_name": "qwen4-strata-compact-ple-q8",
+  "arch": "qwen4exp_q4_lite",
+  "backend": "cuda",
+  "gpu": [0],
+  "host": "127.0.0.1",
+  "port": 18181,
+  "lazy_load": true,
+  "idle_unload_s": 60,
+  "effort": "off",
+  "thinking": "off"
+}

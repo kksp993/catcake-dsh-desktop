@@ -1,0 +1,20 @@
+# Managed CatCake DSH extensions applied after dsh-work.patch.yml (never clobbers user dsh-work edits).
+- insert:
+    - id: catcake-tool-policy
+      name: ./catcake-tool-policy.mjs
+
+    - id: catcake-assistant-stream
+      name: ./catcake-assistant-stream.mjs
+
+    - id: user-questions-bridge
+      name: ./user-questions-bridge.mjs
+
+    - id: tool-ask-user
+      name: '@deepseek-ai/dsh-tool-ask-user'
+
+    - id: custom-system-prompt
+      name: ./custom-system-prompt.mjs
+      config:
+        completeEnabled: false
+        completeText: ''
+        interpolate: true

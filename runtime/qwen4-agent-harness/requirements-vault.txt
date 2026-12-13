@@ -1,0 +1,2 @@
+# Separate from the evolving media environment; verified installed version.
+cryptography==51.0.1

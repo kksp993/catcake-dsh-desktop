@@ -1,0 +1,5 @@
+# Browser tools can create downloads/screenshots or submit actions outside shell policy.
+- id: mcp-browser
+  disabled: true
+- id: mcp-media
+  disabled: true

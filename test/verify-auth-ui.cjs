@@ -1,0 +1,333 @@
+'use strict';
+
+// Exercise the actual sandboxed 4-tab WorkBuddy-style renderer, IPC, DSH process, and live evidence store in a disposable app profile.
+const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const desktopDirectory = path.resolve(__dirname, '../catcake/desktop');
+const requireDesktop = createRequire(path.join(desktopDirectory, 'package.json'));
+const { setTimeout: delay } = require('node:timers/promises');
+const { promisify } = require('node:util');
+const { DshAuthEvidenceStore } = require('../catcake/desktop/dsh-auth-evidence.cjs');
+const { DshSearchAuthStore } = require('../catcake/desktop/dsh-search-auth.cjs');
+
+async function waitFor(check, label, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const result = await check();
+    if (result) return result;
+    await delay(100);
+  }
+  throw new Error(`Timed out: ${label}`);
+}
+
+async function verifyConnectorsAndCredentials(execute, profileDirectory) {
+  const cards = await waitFor(() => execute(`(() => {
+    const list = [...document.querySelectorAll('#connectorGrid .wbCard[data-connector]')].map(card => card.dataset.connector);
+    return list.length >= 20 ? list : null;
+  })()`), 'peer connector grid cards');
+
+  const expectedPeers = [
+    'bilibili', 'xiaohongshu', 'zhihu', 'twitter', 'youtube',
+    'github', 'notion', 'linear', 'feishu', 'bocha', 'academic-search', 'mcp-documents',
+  ];
+  for (const id of expectedPeers) {
+    assert.ok(cards.includes(id), `Expected peer connector card: ${id}`);
+  }
+  const prunedPlatforms = [
+    'instagram', 'facebook', 'douyin', 'kuaishou', 'weibo',
+    'douban', 'tieba', 'reddit', 'tanso', 'deepseek', 'seam',
+  ];
+  for (const id of prunedPlatforms) {
+    assert.ok(!cards.includes(id), `Pruned unusable connector should not be rendered: ${id}`);
+  }
+
+  const filtered = await execute(`(() => {
+    const search = document.getElementById('connectorSearch');
+    search.value = 'Linear';
+    search.dispatchEvent(new Event('input'));
+    const visible = [...document.querySelectorAll('#connectorGrid .wbCard[data-connector]')].map(card => card.dataset.connector);
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+    return visible;
+  })()`);
+  assert.deepEqual(filtered, ['linear']);
+
+  const accessGroups = await execute(`(() => {
+    const search = document.getElementById('connectorSearch');
+    const groups = {};
+    for (const label of ['API', '免密', '登录']) {
+      search.value = label;
+      search.dispatchEvent(new Event('input'));
+      groups[label] = [...document.querySelectorAll('#connectorGrid .wbCard')].map(card => {
+        const badge = card.querySelector('.wbAccessBadge');
+        if (badge?.textContent !== label || !badge.title) throw new Error('Missing or incorrect access badge: ' + card.dataset.connector);
+        return card.dataset.connector;
+      });
+    }
+    search.value = '';
+    search.dispatchEvent(new Event('input'));
+    return groups;
+  })()`);
+  assert.deepEqual(Object.values(accessGroups).flat().sort(), [...cards].sort());
+  assert.ok(accessGroups.API.includes('bocha'));
+  assert.ok(accessGroups['免密'].includes('youtube') && accessGroups['免密'].includes('exa'));
+  assert.ok(accessGroups['登录'].includes('zhihu') && accessGroups['登录'].includes('linear'));
+
+  await execute(`document.querySelector('#connectorGrid .wbCard[data-connector="bocha"]').click()`);
+  const modalState = await waitFor(() => execute(`(() => {
+    const dlg = document.getElementById('connectorModal');
+    const input = dlg?.querySelector('input[type="password"]');
+    return dlg?.open && input ? { type: input.type, value: input.value } : null;
+  })()`), 'bocha modal opened');
+  assert.equal(modalState.type, 'password');
+  assert.equal(modalState.value, '');
+
+  const sampleKey = 'catcake-ui-fixture-bocha-key';
+  await execute(`(() => {
+    const dlg = document.getElementById('connectorModal');
+    dlg.querySelector('input[type="password"]').value = ${JSON.stringify(sampleKey)};
+    [...dlg.querySelectorAll('button')].find(btn => btn.textContent.trim() === '保存 API Key').click();
+  })()`);
+
+  const store = new DshSearchAuthStore({ dataDirectory: path.join(profileDirectory, 'dsh') });
+  await waitFor(() => store.read().values.BOCHA_SEARCH_API_KEY === sampleKey, 'bocha API key persisted');
+
+  await execute(`document.getElementById('connectorModalClose').click()`);
+  await waitFor(() => execute(`!document.getElementById('connectorModal').open`), 'bocha modal closed');
+
+  await execute(`document.querySelector('#connectorGrid .wbCard[data-connector="bocha"]').click()`);
+  const reopenedState = await waitFor(() => execute(`(() => {
+    const dlg = document.getElementById('connectorModal');
+    const input = dlg?.querySelector('input[type="password"]');
+    const clearBtn = [...dlg.querySelectorAll('button')].find(btn => btn.textContent.trim() === '清除 Key');
+    return dlg?.open && input && clearBtn ? { value: input.value, title: document.getElementById('connectorModalTitle').textContent } : null;
+  })()`), 'bocha modal reopened with clear button');
+  assert.equal(reopenedState.title, '博查搜索');
+  assert.equal(reopenedState.value, '', 'saved credentials must not echo back into password input');
+
+  await execute(`(() => {
+    const dlg = document.getElementById('connectorModal');
+    [...dlg.querySelectorAll('button')].find(btn => btn.textContent.trim() === '清除 Key').click();
+  })()`);
+  await waitFor(() => !store.read().values.BOCHA_SEARCH_API_KEY, 'bocha API key cleared');
+  await execute(`document.getElementById('connectorModalClose').click()`);
+  console.log(`CatCake UI verified ${cards.length} peer connectors, search filtering, modal re-open, and Bocha credential save/clear.`);
+}
+
+async function verifySkillsAndExpertsTabs(execute) {
+  await execute(`document.getElementById('tab-skills').click()`);
+  const skillsInfo = await waitFor(() => execute(`(() => {
+    if (document.getElementById('panel-skills').hidden) return null;
+    const allCards = [...document.querySelectorAll('#connectorSkills .wbCard[data-connector]')].map(card => card.dataset.connector);
+    const featured = [...document.querySelectorAll('#featuredSkillsGrid .wbCard[data-connector]')].map(card => card.dataset.connector);
+    return allCards.length >= 8 && featured.length === 4 ? { allCards, featured } : null;
+  })()`), 'skills tab with 8 built-in skills and 4 featured cards');
+  assert.ok(skillsInfo.allCards.includes('office-work') && skillsInfo.allCards.includes('video-digest'));
+
+  await execute(`(() => {
+    document.getElementById('shuffleFeaturedSkillsBtn').click();
+    document.querySelector('#connectorSkills .wbCard[data-connector="office-work"] button').click();
+  })()`);
+  await waitFor(() => execute(`document.querySelector('#connectorSkills .wbCard[data-connector="office-work"] button').textContent.trim() === '启用'`), 'office-work skill disabled');
+  await execute(`document.querySelector('#connectorSkills .wbCard[data-connector="office-work"] button').click()`);
+  await waitFor(() => execute(`document.querySelector('#connectorSkills .wbCard[data-connector="office-work"] button').textContent.trim() === '停用'`), 'office-work skill restored');
+
+  await execute(`document.querySelector('#connectorSkills .wbCard[data-connector="video-digest"]').click()`);
+  const skillDetail = await waitFor(() => execute(`(() => {
+    const dlg = document.getElementById('skillDetailModal');
+    return dlg?.open ? { title: document.getElementById('skillDetailTitle').textContent, content: document.getElementById('skillDetailContent').textContent } : null;
+  })()`), 'video-digest skill detail modal');
+  assert.ok(skillDetail.content.trim().length > 20, 'SKILL.md instructions should render in modal');
+  await execute(`document.getElementById('skillDetailClose').click()`);
+
+  await execute(`document.getElementById('tab-experts').click()`);
+  const expertCount = await waitFor(() => execute(`(() => {
+    if (document.getElementById('panel-experts').hidden) return null;
+    const cards = document.querySelectorAll('#expertPresetsGrid .wbCard[data-expert-preset]');
+    return cards.length === 4 ? cards.length : null;
+  })()`), '4 expert preset cards');
+  assert.equal(expertCount, 4);
+
+  await execute(`document.getElementById('tab-settings').click()`);
+  const subTabPanelsOk = await waitFor(() => execute(`(() => {
+    if (document.getElementById('panel-settings').hidden) return false;
+    const tabs = [...document.querySelectorAll('.wbSubTab')];
+    for (const btn of tabs) {
+      btn.click();
+      const targetPanel = document.getElementById('panel-' + btn.dataset.subtab);
+      if (!targetPanel || targetPanel.hidden) return false;
+    }
+    tabs[0].click();
+    return tabs.length === 4;
+  })()`), '4 settings sub-tabs switch cleanly');
+  assert.equal(subTabPanelsOk, true);
+  console.log('CatCake UI verified Skills (8 built-in + detail modal), Experts (4 presets), and Settings (4 sub-tabs).');
+}
+
+async function verifyLiveMcpDocumentsContent(execute, profileDirectory) {
+  await execute(`document.getElementById('tab-connectors').click()`);
+  await waitFor(() => execute(`!document.getElementById('panel-connectors').hidden`), 'connectors tab visible');
+  await execute(`document.querySelector('#connectorGrid .wbCard[data-connector="mcp-documents"]').click()`);
+  await waitFor(() => execute(`document.getElementById('connectorModal').open`), 'mcp-documents modal open');
+  await execute(`(() => {
+    const dlg = document.getElementById('connectorModal');
+    [...dlg.querySelectorAll('button')].find(btn => btn.textContent.includes('立即实测并获取内容')).click();
+  })()`);
+
+  await waitFor(() => execute(`(() => {
+    const dlg = document.getElementById('connectorModal');
+    if (!dlg?.open) return false;
+    return dlg.textContent.includes('实测通过');
+  })()`), 'live verification passed in mcp-documents modal', 60_000);
+
+  const evidence = new DshAuthEvidenceStore(path.join(profileDirectory, 'dsh')).getLatestByConnector().get('mcp-documents');
+  assert.ok(evidence, 'connector_live evidence should exist for mcp-documents');
+  assert.equal(evidence.kind, 'connector_live');
+  assert.equal(evidence.status, 'passed');
+  assert.ok(Number.isSafeInteger(evidence.toolCount) && evidence.toolCount > 0, 'mcp-documents should report > 0 tools');
+  console.log(`CatCake UI verified live content probe for mcp-documents (${evidence.toolCount} tools, status=${evidence.status}).`);
+}
+
+// Keep real IPC and rendering, but never use the user's browser or login files.
+function installSocialFixtures() {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const { DshConnectorHub } = require('../catcake/desktop/dsh-connector-hub.cjs');
+  const { DshSocialSessions } = require('../catcake/desktop/dsh-social-sessions.cjs');
+  const fixture = { saved: false, paired: false, launches: 0 };
+  const originalStart = DshSocialSessions.prototype.startQr;
+  DshSocialSessions.prototype.startQr = function startTestLogin(site) {
+    this.spawnWorker = () => {
+      const worker = new EventEmitter();
+      worker.stdout = new PassThrough();
+      worker.kill = () => worker.stdout.end();
+      fixture.launches++;
+      fixture.progress = payload => worker.stdout.write(JSON.stringify(payload) + '\n');
+      return worker;
+    };
+    originalStart.call(this, site);
+  };
+  DshConnectorHub.prototype.hasLocalSavedCredential = site => site === 'xiaohongshu' && fixture.saved;
+  DshConnectorHub.prototype.runPythonHelper = async () => ({ saved: fixture.saved, loggedIn: fixture.saved, accountLabel: 'QR Test' });
+  DshConnectorHub.prototype.probeOpenCliDaemon = async () => ({ running: true, state: fixture.paired ? 'paired' : 'extension_disconnected' });
+  DshConnectorHub.prototype.probeGhAuth = async () => ({ loggedIn: false });
+  DshConnectorHub.prototype.runCliCommand = async (program, args) => {
+    assert.equal(program, 'opencli');
+    return { stdout: JSON.stringify({ ok: true, data: args[3].split(',').map(site => ({
+      site, logged_in: site === 'zhihu', status: site === 'zhihu' ? 'logged_in' : 'not_logged_in', checked: 'full',
+    })) }) };
+  };
+  return fixture;
+}
+
+async function verifySocialLogin(execute, fixture) {
+  const closeModal = () => execute('document.getElementById("connectorModalClose").click()');
+  const openSite = site => execute(`document.querySelector('#connectorGrid [data-connector="${site}"]').click()`);
+  for (const site of ['bilibili', 'zhihu', 'twitter', 'youtube', 'xiaohongshu']) {
+    await openSite(site);
+    const dialog = await execute(`(() => {
+      const modal = document.getElementById('connectorModal');
+      return { text: modal.innerText, methods: [...modal.querySelectorAll('[data-login-method]')].map(button => button.dataset.loginMethod) };
+    })()`);
+    assert.ok(dialog.methods.includes('browser'));
+    assert.equal(dialog.methods.includes('qr'), !['twitter', 'youtube'].includes(site));
+    assert.doesNotMatch(dialog.text, /F12|z_c0|开发者工具/);
+    assert.match(dialog.text, /安装 OpenCLI 扩展/);
+    if (site !== 'xiaohongshu') await closeModal();
+  }
+  await execute(`document.querySelector('[data-login-method="qr"]').click()`);
+  await waitFor(() => fixture.launches === 1, 'one login worker');
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>').toString('base64');
+  fixture.progress({ state: 'waiting', qrDataUrl: `data:image/svg+xml;base64,${svg}` });
+  await waitFor(() => execute(`Boolean(document.querySelector('#connectorModal .wbQrImg')?.naturalWidth)`), 'QR displayed');
+  await closeModal();
+  fixture.progress({ state: 'scanned' });
+  await waitFor(() => execute(`document.querySelector('[data-connector="xiaohongshu"]').textContent.includes('等待手机确认')`), 'background scan');
+  fixture.progress({ state: 'saving' });
+  fixture.saved = true;
+  fixture.progress({ state: 'saved', ok: true });
+  await waitFor(() => execute(`document.querySelector('[data-connector="xiaohongshu"]').textContent.includes('已登录 · QR Test')`), 'background save and online check');
+  await openSite('xiaohongshu');
+  assert.equal(await execute(`document.querySelector('#connectorModalStatus').textContent`), '已登录 · QR Test');
+  await closeModal();
+  fixture.paired = true;
+  await execute(`document.getElementById('connectBrowserBtn').click(); document.querySelector('[data-login-method="browser-all"]').click()`);
+  await waitFor(() => execute(`document.querySelector('[data-connector="zhihu"]').textContent.includes('浏览器已连接') &&
+    document.querySelector('[data-connector="xiaohongshu"]').textContent.includes('QR Test')`), 'only verified websites switched');
+  await closeModal();
+  await openSite('zhihu');
+  await execute(`document.querySelector('[data-login-method="disconnect-browser"]').click()`);
+  await waitFor(() => execute(`document.querySelector('[data-connector="zhihu"]').dataset.connected === 'false'`), 'disconnect restores local backend');
+  await closeModal();
+  console.log('CatCake UI verified simulated QR completion after closing the dialog and selective browser pairing.');
+}
+
+async function verifyAuthUi(profileDirectory) {
+  assert.ok(profileDirectory && path.dirname(profileDirectory) === tmpdir()
+    && path.basename(profileDirectory).startsWith('catcake-auth-ui-'), 'A disposable test profile is required.');
+  const { app, BrowserWindow, shell } = require('electron');
+  shell.openExternal = async () => {};
+  const socialFixture = installSocialFixtures();
+  require('../catcake/desktop/dsh-desktop.cjs');
+  assert.ok(app.hasSingleInstanceLock(), 'The isolated profile must not target the running CatCake instance.');
+  await app.whenReady();
+
+  const windowFor = (filename) => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith(`/${filename}`));
+  const chat = await waitFor(() => windowFor('dsh-chat.html'), 'sandboxed chat window');
+  await waitFor(() => !chat.webContents.isLoading()
+    && chat.webContents.executeJavaScript('Boolean(window.dshChat && document.getElementById("toolsManager"))'), 'chat settings action');
+  assert.equal(await chat.webContents.executeJavaScript(
+    'Boolean(document.getElementById("authManager") || document.getElementById("bilibiliCredentials"))'), false,
+  'Chat settings must expose the connector center through a single menu entry');
+  await chat.webContents.executeJavaScript('document.getElementById("toolsManager").click()');
+
+  const tools = await waitFor(() => windowFor('dsh-tools.html'), 'tools window');
+  const cspViolations = [];
+  tools.webContents.on('console-message', (_event, _level, message) => {
+    if (/Content Security Policy/i.test(String(message || ''))) {
+      cspViolations.push(message);
+    }
+  });
+  const execute = (script) => tools.webContents.executeJavaScript(script);
+
+  await waitFor(() => execute(`(() => {
+    const tabs = [...document.querySelectorAll('.wbTab[role="tab"]')];
+    const connPanel = document.getElementById('panel-connectors');
+    return tabs.length === 4 && connPanel && !connPanel.hidden;
+  })()`), '4-tab layout with connectors active');
+
+  await verifyConnectorsAndCredentials(execute, profileDirectory);
+  await verifySocialLogin(execute, socialFixture);
+  if (process.argv.includes('--credentials-only')) {
+    assert.deepEqual(cspViolations, [], `CSP violations: ${cspViolations.join('; ')}`);
+    app.quit();
+    return;
+  }
+
+  await verifySkillsAndExpertsTabs(execute);
+  await verifyLiveMcpDocumentsContent(execute, profileDirectory);
+  assert.deepEqual(cspViolations, [], `CSP violations: ${cspViolations.join('; ')}`);
+  assert.equal(await chat.webContents.executeJavaScript('document.getElementById("quitApp").textContent.trim()'), '完全关闭');
+  await chat.webContents.executeJavaScript('document.getElementById("quitApp").click()');
+}
+
+if (process.versions.electron) {
+  verifyAuthUi(process.env.CATCAKE_TEST_PROFILE).catch(error => {
+    console.error(error.stack || error);
+    require('electron').app.exit(1);
+  });
+} else {
+  const profileDirectory = mkdtempSync(path.join(tmpdir(), 'catcake-auth-ui-'));
+  const environment = { ...process.env, CATCAKE_TEST_PROFILE: profileDirectory, DSH_DESKTOP_NODE: process.execPath };
+  delete environment.ELECTRON_RUN_AS_NODE;
+  const electronArguments = [__filename, '--chat'];
+  if (process.argv.includes('--credentials-only')) electronArguments.push('--credentials-only');
+  promisify(execFile)(requireDesktop('electron'), electronArguments, { env: environment, timeout: 120_000 })
+    .then(({ stdout }) => process.stdout.write(stdout))
+    .catch(error => { console.error(error.stderr || error.message); process.exitCode = 1; })
+    .finally(() => { rmSync(profileDirectory, { recursive: true, force: true, maxRetries: 5 }); });
+}

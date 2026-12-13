@@ -1,0 +1,25 @@
+{
+  "name": "qwen4-agent-harness",
+  "version": "1.0.0",
+  "description": "Local Qwen4 inference and isolated Pi harness",
+  "scripts": {},
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.2-rc.5",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@playwright/mcp": "0.0.86",
+    "dsh-union-search": "0.41.3",
+    "undici": "8.14.1"
+  },
+  "private": true,
+  "overrides": {
+    "minimatch": "11.0.11",
+    "undici": "8.14.1",
+    "fflate": "0.8.4",
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}

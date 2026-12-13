@@ -1,0 +1,34 @@
+{
+  "name": "catcake-dsh-desktop",
+  "version": "3.2.1",
+  "description": "桌宠猫猫糕 - 29 只猫猫糕住在你桌面，手机 App 可远程互动",
+  "main": "dsh-desktop.cjs",
+  "scripts": {
+    "start": "electron . --chat --manage-model",
+    "test": "node --test ../../test/*.test.cjs ../../test/*.test.mjs",
+    "test:auth-ui": "node ../../test/verify-auth-ui.cjs",
+    "test:desktop-ui": "node ../../test/verify-single-instance.cjs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1"
+  },
+  "build": {
+    "appId": "local.catcake.dsh",
+    "productName": "CatCake DSH",
+    "mac": {
+      "category": "public.app-category.lifestyle"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "files": [
+      "*.js",
+      "*.cjs",
+      "dsh-auth-probe.mjs",
+      "renderer/**/*"
+    ]
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

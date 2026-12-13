@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>猫猫糕气泡</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .wrap {
+      position: fixed;
+      left: 0;
+      top: 0;
+      display: inline-block;
+      width: max-content;
+      padding: 4px 6px 10px 6px;
+    }
+    body[data-placement="bottom"] .wrap {
+      padding: 10px 6px 4px 6px;
+    }
+    .bubble {
+      position: relative;
+      width: max-content;
+      max-width: var(--bubble-max-w, 220px);
+      padding: calc(var(--bubble-font-px, 13px) * 0.58) calc(var(--bubble-font-px, 13px) * 0.92);
+      border-radius: calc(var(--bubble-font-px, 13px) * 0.9);
+      background: #ffffff;
+      color: var(--theme-ink, #233a32);
+      border: 1px solid var(--theme-surface-border, rgba(0, 0, 0, 0.08));
+      font: var(--bubble-font-px, 13px)/1.45 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.18);
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .tail {
+      position: absolute;
+      left: var(--tail-x, 50%);
+      bottom: -7px;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 6px solid transparent;
+      border-right: 6px solid transparent;
+      border-top: 7px solid #ffffff;
+      filter: drop-shadow(0 2px 1px rgba(0, 0, 0, 0.08));
+    }
+    body[data-placement="bottom"] .tail {
+      bottom: auto;
+      top: -7px;
+      border-top: none;
+      border-bottom: 7px solid #ffffff;
+      filter: drop-shadow(0 -1px 1px rgba(0, 0, 0, 0.06));
+    }
+  </style>
+  <script src="theme.js" defer></script>
+  <script src="bubble.js" defer></script>
+</head>
+<body data-placement="top">
+  <div class="wrap" id="wrap">
+    <div class="bubble" id="bubble">
+      <span id="text"></span>
+      <span class="tail" aria-hidden="true"></span>
+    </div>
+  </div>
+</body>
+</html>

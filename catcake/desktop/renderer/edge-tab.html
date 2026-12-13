@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>猫猫糕</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body { position: relative; }
+    .tab {
+      position: absolute;
+      overflow: hidden;
+      cursor: pointer;
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      transition: transform 0.14s ease;
+    }
+    body[data-side="left"] .tab {
+      left: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 54px;
+      height: 72px;
+    }
+    body[data-side="right"] .tab {
+      right: 0;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 54px;
+      height: 72px;
+    }
+    body[data-side="top"] .tab {
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 72px;
+      height: 54px;
+    }
+    #cakeImg {
+      position: absolute;
+      width: 64px;
+      height: 64px;
+      max-width: none;
+      opacity: 1;
+      object-fit: contain;
+      pointer-events: none;
+      filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.32));
+    }
+    /* Peeking out at a 45-degree tilt from the screen seam with one eye visible */
+    body[data-side="right"] #cakeImg {
+      right: -27px;
+      top: 0px;
+      transform: rotate(-45deg);
+      transform-origin: 56% 48%;
+    }
+    body[data-side="right"][data-render-mode="2d-art"] #cakeImg {
+      width: 66px;
+      height: 66px;
+      right: -26px;
+      top: -4px;
+      transform: rotate(-45deg);
+      transform-origin: 60% 56%;
+    }
+    body[data-side="left"] #cakeImg {
+      left: -32px;
+      top: 2px;
+      transform: rotate(45deg);
+      transform-origin: 56% 48%;
+    }
+    body[data-side="left"][data-render-mode="2d-art"] #cakeImg {
+      width: 66px;
+      height: 66px;
+      left: -31px;
+      top: -1px;
+      transform: rotate(45deg);
+      transform-origin: 48% 56%;
+    }
+    body[data-side="top"] #cakeImg {
+      left: 2px;
+      top: -29px;
+      transform: rotate(135deg);
+      transform-origin: 56% 48%;
+    }
+    body[data-side="top"][data-render-mode="2d-art"] #cakeImg {
+      width: 66px;
+      height: 66px;
+      left: -2px;
+      top: -36px;
+      transform: rotate(135deg);
+      transform-origin: 56% 56%;
+    }
+    .dot {
+      position: absolute;
+      top: 5px;
+      left: 5px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #42b874;
+      box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.94), 0 1px 3px rgba(0, 0, 0, 0.42);
+      pointer-events: none;
+      z-index: 2;
+    }
+    body[data-phase="starting"] .dot,
+    body[data-phase="thinking"] .dot,
+    body[data-phase="tool"] .dot {
+      background: #f59e0b;
+      animation: pulse 1.1s ease-in-out infinite;
+    }
+    body[data-phase="completed"] .dot { background: #3b9c6e; }
+    body[data-phase="error"] .dot { background: #e05a47; }
+    body[data-phase="stopping"] .dot,
+    body[data-phase="cancelled"] .dot { background: #94a399; }
+    @keyframes pulse {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.25); opacity: 0.65; }
+    }
+  </style>
+  <script src="theme.js" defer></script>
+  <script src="edge-tab.js" defer></script>
+</head>
+<body data-side="right" data-phase="idle" data-render-mode="3d">
+  <div class="tab" id="tab" aria-label="展开猫猫糕">
+    <img id="cakeImg" src="cakes3d/cake01.webp" alt="猫猫糕" draggable="false">
+    <span class="dot" aria-hidden="true"></span>
+  </div>
+</body>
+</html>
