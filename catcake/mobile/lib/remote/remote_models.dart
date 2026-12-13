@@ -180,14 +180,331 @@ class RemoteCredentials {
   }
 }
 
+class RemoteQuoteItem {
+  final String text;
+  final String role;
+  final String messageId;
+
+  const RemoteQuoteItem({
+    required this.text,
+    this.role = 'assistant',
+    this.messageId = '',
+  });
+
+  factory RemoteQuoteItem.fromJson(Map<String, dynamic> json) {
+    return RemoteQuoteItem(
+      text: (json['text'] as String?) ?? '',
+      role: (json['role'] as String? ?? 'assistant').trim(),
+      messageId: (json['messageId'] as String? ?? '').trim(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'role': role,
+        if (messageId.isNotEmpty) 'messageId': messageId,
+      };
+}
+
+class RemoteReferenceItem {
+  final String id;
+  final String title;
+  final int messageCount;
+  final String preview;
+
+  const RemoteReferenceItem({
+    required this.id,
+    this.title = '历史对话',
+    this.messageCount = 0,
+    this.preview = '',
+  });
+
+  factory RemoteReferenceItem.fromJson(Map<String, dynamic> json) {
+    final t = (json['title'] as String? ?? '').trim();
+    return RemoteReferenceItem(
+      id: (json['id'] as String? ?? '').trim(),
+      title: t.isEmpty ? '历史对话' : t,
+      messageCount: (json['messageCount'] as num?)?.toInt() ?? 0,
+      preview: (json['preview'] as String?) ?? '',
+    );
+  }
+}
+
+class RemoteAttachmentItem {
+  final String name;
+  final String kind;
+  final int size;
+  final String relativePath;
+  final String previewDataUrl;
+
+  const RemoteAttachmentItem({
+    required this.name,
+    this.kind = 'file',
+    this.size = 0,
+    this.relativePath = '',
+    this.previewDataUrl = '',
+  });
+
+  factory RemoteAttachmentItem.fromJson(Map<String, dynamic> json) {
+    return RemoteAttachmentItem(
+      name: (json['name'] as String? ?? '').trim(),
+      kind: (json['kind'] as String? ?? 'file').trim(),
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      relativePath: (json['relativePath'] as String? ?? '').trim(),
+      previewDataUrl: (json['previewDataUrl'] as String?) ?? '',
+    );
+  }
+}
+
+class RemoteMediaItem {
+  final String filename;
+  final String relativePath;
+  final String kind; // 'video' | 'image'
+  final String mimeType;
+  final int size;
+  final int width;
+  final int height;
+
+  const RemoteMediaItem({
+    required this.filename,
+    required this.relativePath,
+    required this.kind,
+    this.mimeType = '',
+    this.size = 0,
+    this.width = 0,
+    this.height = 0,
+  });
+
+  factory RemoteMediaItem.fromJson(Map<String, dynamic> json) {
+    return RemoteMediaItem(
+      filename: (json['filename'] as String? ?? '').trim(),
+      relativePath: (json['relativePath'] as String? ?? '').trim(),
+      kind: (json['kind'] as String? ?? 'image').trim(),
+      mimeType: (json['mimeType'] as String? ?? '').trim(),
+      size: (json['size'] as num?)?.toInt() ?? 0,
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class RemoteTelemetry {
+  final String engineState;
+  final double tps;
+  final double avgTps;
+  final double prefillTps;
+  final int? prefillPct;
+  final int? loadPercent;
+  final int contextTokens;
+  final int contextWindow;
+  final double compactionRatio;
+  final int step;
+  final int lastOutputTokens;
+  final int totalOutputTokens;
+  final int decodeMs;
+  final int totalInferMs;
+  final int thinkingMs;
+  final String detail;
+
+  const RemoteTelemetry({
+    this.engineState = 'idle',
+    this.tps = 0,
+    this.avgTps = 0,
+    this.prefillTps = 0,
+    this.prefillPct,
+    this.loadPercent,
+    this.contextTokens = 0,
+    this.contextWindow = 131072,
+    this.compactionRatio = 0.8,
+    this.step = 0,
+    this.lastOutputTokens = 0,
+    this.totalOutputTokens = 0,
+    this.decodeMs = 0,
+    this.totalInferMs = 0,
+    this.thinkingMs = 0,
+    this.detail = '',
+  });
+
+  factory RemoteTelemetry.fromJson(Map<String, dynamic> json) {
+    return RemoteTelemetry(
+      engineState: (json['engineState'] as String? ?? 'idle').trim(),
+      tps: (json['tps'] as num?)?.toDouble() ?? 0,
+      avgTps: (json['avgTps'] as num?)?.toDouble() ?? 0,
+      prefillTps: (json['prefillTps'] as num?)?.toDouble() ?? 0,
+      prefillPct: (json['prefillPct'] as num?)?.toInt(),
+      loadPercent: (json['loadPercent'] as num?)?.toInt(),
+      contextTokens: (json['contextTokens'] as num?)?.toInt() ?? 0,
+      contextWindow: ((json['contextWindow'] as num?)?.toInt() ?? 131072).clamp(1, 10000000),
+      compactionRatio: (json['compactionRatio'] as num?)?.toDouble() ?? 0.8,
+      step: (json['step'] as num?)?.toInt() ?? 0,
+      lastOutputTokens: (json['lastOutputTokens'] as num?)?.toInt() ?? 0,
+      totalOutputTokens: (json['totalOutputTokens'] as num?)?.toInt() ?? 0,
+      decodeMs: (json['decodeMs'] as num?)?.toInt() ?? 0,
+      totalInferMs: (json['totalInferMs'] as num?)?.toInt() ?? 0,
+      thinkingMs: (json['thinkingMs'] as num?)?.toInt() ?? 0,
+      detail: (json['detail'] as String? ?? '').trim(),
+    );
+  }
+}
+
+class RemoteBackgroundRun {
+  final String archiveKey;
+  final String? runId;
+  final String title;
+  final String phase;
+  final bool waitingQuestion;
+
+  const RemoteBackgroundRun({
+    required this.archiveKey,
+    this.runId,
+    this.title = '后台对话',
+    this.phase = 'thinking',
+    this.waitingQuestion = false,
+  });
+
+  factory RemoteBackgroundRun.fromJson(Map<String, dynamic> json) {
+    final t = (json['title'] as String? ?? '').trim();
+    return RemoteBackgroundRun(
+      archiveKey: (json['archiveKey'] as String? ?? '').trim(),
+      runId: (json['runId'] as String?)?.trim().isNotEmpty == true
+          ? (json['runId'] as String).trim()
+          : null,
+      title: t.isEmpty ? '后台对话' : t,
+      phase: (json['phase'] as String? ?? 'thinking').trim(),
+      waitingQuestion: json['waitingQuestion'] == true,
+    );
+  }
+}
+
+class RemoteModelOption {
+  final String providerId;
+  final String modelId;
+  final String displayName;
+  final String providerName;
+  final bool isLocal;
+  final bool thinking;
+  final int defaultContextWindow;
+  final List<int> contextOptions;
+
+  const RemoteModelOption({
+    required this.providerId,
+    required this.modelId,
+    required this.displayName,
+    this.providerName = '',
+    this.isLocal = true,
+    this.thinking = true,
+    this.defaultContextWindow = 131072,
+    this.contextOptions = const [16384, 32768, 65536, 98304, 131072, 262144],
+  });
+
+  factory RemoteModelOption.fromJson(Map<String, dynamic> json) {
+    final rawOpts = json['contextOptions'] as List? ?? const [];
+    final opts = rawOpts.whereType<num>().map((n) => n.toInt()).where((v) => v > 0).toList();
+    return RemoteModelOption(
+      providerId: (json['providerId'] as String? ?? '').trim(),
+      modelId: (json['modelId'] as String? ?? '').trim(),
+      displayName: (json['displayName'] as String? ?? '').trim(),
+      providerName: (json['providerName'] as String? ?? '').trim(),
+      isLocal: json['isLocal'] != false,
+      thinking: json['thinking'] != false,
+      defaultContextWindow: (json['defaultContextWindow'] as num?)?.toInt() ?? 131072,
+      contextOptions: opts.isNotEmpty ? opts : const [16384, 32768, 65536, 98304, 131072, 262144],
+    );
+  }
+}
+
+class RemoteModelConfig {
+  final String name;
+  final String locality; // 'local' | 'remote'
+  final String phase;
+  final String providerId;
+  final String modelId;
+  final String reasoningEffort;
+  final int contextWindow;
+  final List<RemoteModelOption> availableModels;
+
+  const RemoteModelConfig({
+    this.name = 'qwen4-35B-A3B_basalt_mvfp4',
+    this.locality = 'local',
+    this.phase = 'ready',
+    this.providerId = 'qwen4-local',
+    this.modelId = 'qwen4-local',
+    this.reasoningEffort = 'high',
+    this.contextWindow = 131072,
+    this.availableModels = const [],
+  });
+
+  factory RemoteModelConfig.fromJson(Map<String, dynamic> json) {
+    final rawModels = json['availableModels'] as List? ?? const [];
+    return RemoteModelConfig(
+      name: (json['name'] as String? ?? 'qwen4-35B-A3B_basalt_mvfp4').trim(),
+      locality: (json['locality'] as String? ?? 'local').trim(),
+      phase: (json['phase'] as String? ?? 'ready').trim(),
+      providerId: (json['providerId'] as String? ?? 'qwen4-local').trim(),
+      modelId: (json['modelId'] as String? ?? 'qwen4-local').trim(),
+      reasoningEffort: (json['reasoningEffort'] as String? ?? 'high').trim(),
+      contextWindow: (json['contextWindow'] as num?)?.toInt() ?? 131072,
+      availableModels: rawModels
+          .whereType<Map<String, dynamic>>()
+          .map(RemoteModelOption.fromJson)
+          .where((m) => m.providerId.isNotEmpty && m.modelId.isNotEmpty)
+          .toList(),
+    );
+  }
+}
+
+class RemoteDeleteInspectInfo {
+  final String archiveKey;
+  final String title;
+  final int messageCount;
+  final bool busyRunning;
+  final bool folderIsolated;
+  final bool folderExists;
+  final int fileCount;
+  final int totalBytes;
+
+  const RemoteDeleteInspectInfo({
+    required this.archiveKey,
+    this.title = '新对话',
+    this.messageCount = 0,
+    this.busyRunning = false,
+    this.folderIsolated = false,
+    this.folderExists = false,
+    this.fileCount = 0,
+    this.totalBytes = 0,
+  });
+
+  factory RemoteDeleteInspectInfo.fromJson(Map<String, dynamic> json) {
+    final folder = json['folder'] as Map<String, dynamic>? ?? const {};
+    final t = (json['title'] as String? ?? '').trim();
+    return RemoteDeleteInspectInfo(
+      archiveKey: (json['archiveKey'] as String? ?? '').trim(),
+      title: t.isEmpty ? '新对话' : t,
+      messageCount: (json['messageCount'] as num?)?.toInt() ?? 0,
+      busyRunning: json['busyRunning'] == true,
+      folderIsolated: folder['isolated'] == true,
+      folderExists: folder['exists'] == true,
+      fileCount: (folder['fileCount'] as num?)?.toInt() ?? 0,
+      totalBytes: (folder['totalBytes'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class RemoteMessage {
   final String id;
   final String role; // 'user' | 'assistant' | 'tool' | 'error'
   final String text;
   final String tool;
   final String status;
+  final int durationMs;
   final int time;
   final bool isLiveDraft;
+  final String thinking;
+  final int thinkingMs;
+  final List<RemoteQuoteItem> quotes;
+  final List<RemoteReferenceItem> references;
+  final List<RemoteAttachmentItem> attachments;
+  final List<RemoteMediaItem> media;
 
   const RemoteMessage({
     required this.id,
@@ -195,26 +512,62 @@ class RemoteMessage {
     this.text = '',
     this.tool = '',
     this.status = '',
+    this.durationMs = 0,
     this.time = 0,
     this.isLiveDraft = false,
+    this.thinking = '',
+    this.thinkingMs = 0,
+    this.quotes = const [],
+    this.references = const [],
+    this.attachments = const [],
+    this.media = const [],
   });
 
   factory RemoteMessage.fromJson(Map<String, dynamic> json) {
+    final rawQuotes = json['quotes'] as List? ?? const [];
+    final rawRefs = json['references'] as List? ?? const [];
+    final rawAtts = json['attachments'] as List? ?? const [];
+    final rawMedia = json['media'] as List? ?? const [];
     return RemoteMessage(
       id: (json['id'] as String? ?? '').trim(),
       role: (json['role'] as String? ?? 'assistant').trim(),
       text: (json['text'] as String?) ?? '',
       tool: (json['tool'] as String?) ?? '',
       status: (json['status'] as String?) ?? '',
+      durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,
       time: (json['time'] as num?)?.toInt() ?? 0,
+      thinking: (json['thinking'] as String?) ?? '',
+      thinkingMs: (json['thinkingMs'] as num?)?.toInt() ?? 0,
+      quotes: rawQuotes
+          .whereType<Map<String, dynamic>>()
+          .map(RemoteQuoteItem.fromJson)
+          .where((q) => q.text.isNotEmpty)
+          .toList(),
+      references: rawRefs
+          .whereType<Map<String, dynamic>>()
+          .map(RemoteReferenceItem.fromJson)
+          .toList(),
+      attachments: rawAtts
+          .whereType<Map<String, dynamic>>()
+          .map(RemoteAttachmentItem.fromJson)
+          .where((a) => a.name.isNotEmpty)
+          .toList(),
+      media: rawMedia
+          .whereType<Map<String, dynamic>>()
+          .map(RemoteMediaItem.fromJson)
+          .where((m) => m.relativePath.isNotEmpty)
+          .toList(),
     );
   }
 
   RemoteMessage copyWith({
     String? text,
     String? status,
+    int? durationMs,
     int? time,
     bool? isLiveDraft,
+    String? thinking,
+    int? thinkingMs,
   }) {
     return RemoteMessage(
       id: id,
@@ -222,8 +575,15 @@ class RemoteMessage {
       text: text ?? this.text,
       tool: tool,
       status: status ?? this.status,
+      durationMs: durationMs ?? this.durationMs,
       time: time ?? this.time,
       isLiveDraft: isLiveDraft ?? this.isLiveDraft,
+      thinking: thinking ?? this.thinking,
+      thinkingMs: thinkingMs ?? this.thinkingMs,
+      quotes: quotes,
+      references: references,
+      attachments: attachments,
+      media: media,
     );
   }
 }
@@ -329,9 +689,14 @@ class RemoteSnapshot {
   final String phase;
   final String? runId;
   final String liveAnswer;
+  final String liveThinking;
+  final String memoryMode;
   final RemotePendingQuestion? pendingQuestion;
   final bool desktopApprovalPending;
   final List<RemoteConversationSummary> conversations;
+  final RemoteTelemetry? telemetry;
+  final List<RemoteBackgroundRun> backgroundRuns;
+  final RemoteModelConfig? modelConfig;
 
   const RemoteSnapshot({
     required this.archiveKey,
@@ -343,15 +708,23 @@ class RemoteSnapshot {
     required this.phase,
     this.runId,
     this.liveAnswer = '',
+    this.liveThinking = '',
+    this.memoryMode = 'write',
     this.pendingQuestion,
     this.desktopApprovalPending = false,
     this.conversations = const [],
+    this.telemetry,
+    this.backgroundRuns = const [],
+    this.modelConfig,
   });
 
   factory RemoteSnapshot.fromJson(Map<String, dynamic> json) {
     final rawMsgs = json['messages'] as List? ?? const [];
     final rawConvs = json['conversations'] as List? ?? const [];
+    final rawBg = json['backgroundRuns'] as List? ?? const [];
     final rawPending = json['pendingQuestion'];
+    final rawTelemetry = json['telemetry'];
+    final rawModel = json['modelConfig'];
     return RemoteSnapshot(
       archiveKey: (json['archiveKey'] as String? ?? '').trim(),
       accessScope: parseRemoteAccessScope(json['accessScope']),
@@ -368,6 +741,8 @@ class RemoteSnapshot {
           ? (json['runId'] as String).trim()
           : null,
       liveAnswer: (json['liveAnswer'] as String?) ?? '',
+      liveThinking: (json['liveThinking'] as String?) ?? '',
+      memoryMode: (json['memoryMode'] as String? ?? 'write').trim(),
       pendingQuestion: rawPending is Map<String, dynamic>
           ? RemotePendingQuestion.fromJson(rawPending)
           : null,
@@ -377,6 +752,17 @@ class RemoteSnapshot {
           .map(RemoteConversationSummary.fromJson)
           .where((c) => c.id.isNotEmpty)
           .toList(),
+      telemetry: rawTelemetry is Map<String, dynamic>
+          ? RemoteTelemetry.fromJson(rawTelemetry)
+          : null,
+      backgroundRuns: rawBg
+          .whereType<Map<String, dynamic>>()
+          .map(RemoteBackgroundRun.fromJson)
+          .where((b) => b.archiveKey.isNotEmpty)
+          .toList(),
+      modelConfig: rawModel is Map<String, dynamic>
+          ? RemoteModelConfig.fromJson(rawModel)
+          : null,
     );
   }
 }

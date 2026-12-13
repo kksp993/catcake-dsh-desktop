@@ -25,19 +25,33 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void initState() {
     super.initState();
+    Api.serverVersion.addListener(_checkServer);
     _checkServer();
+  }
+
+  @override
+  void dispose() {
+    Api.serverVersion.removeListener(_checkServer);
+    _email.dispose();
+    _password.dispose();
+    _confirm.dispose();
+    super.dispose();
   }
 
   /// 内置和自定义服务器都没配时，提示先去配置
   Future<void> _checkServer() async {
     final p = await SharedPreferences.getInstance();
     final custom = p.getString('sbUrl') ?? '';
-    if (custom.isEmpty && builtin.supabaseUrl.isEmpty) {
-      setState(() {
-        _noServer = true;
-        _status = '⚠️ 还没有配置服务器，请先点下方「使用自己的服务器」填写地址';
-      });
-    }
+    final hasServer = custom.isNotEmpty || builtin.supabaseUrl.isNotEmpty || Api.isReady;
+    if (!mounted) return;
+    setState(() {
+      _noServer = !hasServer;
+      if (_noServer) {
+        _status = '⚠️ 还没有配置服务器，请先点下方「使用自己的服务器」填写或粘贴邀请口令';
+      } else if (_status.startsWith('⚠️')) {
+        _status = '';
+      }
+    });
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -147,9 +161,12 @@ class _LoginPageState extends State<LoginPage> {
                     label: const Text('联机教程'),
                   ),
                   TextButton.icon(
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const ServerPage()),
-                    ),
+                    onPressed: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const ServerPage()),
+                      );
+                      await _checkServer();
+                    },
                     icon: const Icon(Icons.dns_outlined, size: 18),
                     label: const Text('使用自己的服务器'),
                   ),

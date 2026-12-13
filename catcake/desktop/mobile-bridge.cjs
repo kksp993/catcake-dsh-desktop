@@ -6,6 +6,92 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } = require('node:crypto');
 const { spawnOwnedProcess, stopOwnedProcess } = require('./windows-job.cjs');
+const {
+  getVideoMimeType,
+  extractVideoCandidates,
+  resolveWorkspaceFile,
+  parseByteRange,
+} = require('./dsh-media.cjs');
+
+const IMAGE_MIME_BY_EXT = Object.freeze({
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+});
+
+function getMobileMediaMimeType(filePath) {
+  const videoMime = getVideoMimeType(filePath);
+  if (videoMime) return { kind: 'video', mimeType: videoMime };
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (IMAGE_MIME_BY_EXT[ext]) return { kind: 'image', mimeType: IMAGE_MIME_BY_EXT[ext] };
+  return null;
+}
+
+function extractImageCandidates(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  const found = [];
+  const seen = new Set();
+  const push = (raw) => {
+    if (typeof raw !== 'string') return;
+    let clean = raw.trim().replace(/^[`'"([{<（【《「『]+|[`'"\])}>）】》」』.,;:!?，。；：！？]+$/g, '');
+    if (!clean || /^(?:https?|file|data|blob|javascript|mailto):/i.test(clean)) return;
+    if (/^[a-zA-Z]:[\\/]/.test(clean) || clean.startsWith('\\\\') || clean.startsWith('/')) return;
+    clean = clean.replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!IMAGE_MIME_BY_EXT[path.extname(clean).toLowerCase()]) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push(clean);
+  };
+  const mdImgRe = /!\[[^\]]*\]\(([^()\s]{1,260}\.(?:png|jpe?g|webp|gif))\)/gi;
+  let match;
+  while ((match = mdImgRe.exec(text)) !== null) push(match[1]);
+  const codeRe = /`([^`\r\n]{1,260}\.(?:png|jpe?g|webp|gif))`/gi;
+  while ((match = codeRe.exec(text)) !== null) push(match[1]);
+  return found.slice(0, 8);
+}
+
+function resolveMessageMediaForMobile(runner, archiveKey, msg) {
+  const workspaceDir = runner?.resolveWorkspaceForArchiveKey?.(archiveKey);
+  if (!workspaceDir) return [];
+  const candidates = [];
+  const seen = new Set();
+  const addCandidate = (rel, meta = {}) => {
+    if (!rel || typeof rel !== 'string') return;
+    const file = resolveWorkspaceFile(workspaceDir, rel, { requireVideo: false });
+    if (!file) return;
+    const mediaInfo = getMobileMediaMimeType(file.fullPath);
+    if (!mediaInfo) return;
+    const key = file.relativePath.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push({
+      filename: file.filename,
+      relativePath: file.relativePath,
+      kind: mediaInfo.kind,
+      mimeType: mediaInfo.mimeType,
+      size: file.size,
+      ...(meta.width ? { width: Number(meta.width) } : {}),
+      ...(meta.height ? { height: Number(meta.height) } : {}),
+    });
+  };
+
+  if (msg.video?.filename) {
+    addCandidate(msg.video.filename, { width: msg.video.width, height: msg.video.height });
+  }
+  if (Array.isArray(msg.attachments)) {
+    for (const att of msg.attachments) {
+      if (att?.relativePath) addCandidate(att.relativePath);
+    }
+  }
+  if (typeof msg.text === 'string' && msg.text.trim()) {
+    for (const v of extractVideoCandidates(msg.text)) addCandidate(v);
+    for (const img of extractImageCandidates(msg.text)) addCandidate(img);
+  }
+  return candidates;
+}
 
 function resolveTailscaleExecutable() {
   if (process.platform !== 'win32') return 'tailscale';
@@ -83,29 +169,81 @@ function normalizeTerminalOrIdlePhase(rawPhase) {
   return 'idle';
 }
 
-function projectMessageForMobile(msg) {
+function projectMessageForMobile(msg, { accessScope = 'single', runner = null, archiveKey = '' } = {}) {
   if (!msg || typeof msg !== 'object') return null;
   const id = typeof msg.id === 'string' && msg.id ? msg.id : '';
   const role = typeof msg.role === 'string' ? msg.role : '';
   const time = Number.isFinite(Number(msg.time)) ? Number(msg.time) : 0;
   if (!id) return null;
+  const full = accessScope === 'all';
 
   if (role === 'user' || role === 'assistant') {
-    return {
+    const out = {
       id,
       role,
       text: typeof msg.text === 'string' ? msg.text : String(msg.text ?? ''),
       time,
     };
+    if (full) {
+      if (role === 'assistant' && typeof msg.thinking === 'string' && msg.thinking) {
+        out.thinking = msg.thinking;
+      }
+      if (Number(msg.thinkingMs) > 0) {
+        out.thinkingMs = Number(msg.thinkingMs);
+      }
+      if (Array.isArray(msg.quotes) && msg.quotes.length > 0) {
+        out.quotes = msg.quotes.slice(0, 20).map((q) => ({
+          text: String(q?.text || '').slice(0, 2000),
+          role: String(q?.role || 'assistant'),
+        }));
+      }
+      if (Array.isArray(msg.references) && msg.references.length > 0) {
+        out.references = msg.references.slice(0, 10).map((r) => ({
+          id: String(r?.id || ''),
+          title: String(r?.title || '历史对话').slice(0, 120),
+          messageCount: Number(r?.messageCount) || 0,
+          preview: String(r?.preview || '').slice(0, 400),
+        }));
+      }
+      if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+        out.attachments = msg.attachments.slice(0, 8).map((a) => ({
+          name: String(a?.name || ''),
+          kind: String(a?.kind || 'file'),
+          size: Number(a?.size) || 0,
+          relativePath: typeof a?.relativePath === 'string' ? a.relativePath : '',
+          previewDataUrl: typeof a?.previewDataUrl === 'string' && a.previewDataUrl.length <= 40000
+            ? a.previewDataUrl
+            : '',
+        }));
+      }
+      const media = resolveMessageMediaForMobile(runner, archiveKey, msg);
+      if (media.length > 0) {
+        out.media = media;
+      }
+    }
+    return out;
   }
   if (role === 'tool') {
-    return {
+    const out = {
       id,
       role: 'tool',
       tool: typeof msg.tool === 'string' && msg.tool ? msg.tool.slice(0, 120) : 'tool',
       status: typeof msg.status === 'string' && msg.status ? msg.status.slice(0, 48) : 'completed',
       time,
     };
+    if (Number(msg.durationMs) > 0) {
+      out.durationMs = Number(msg.durationMs);
+    }
+    if (full && msg.video?.filename) {
+      out.video = {
+        filename: String(msg.video.filename),
+        width: Number(msg.video.width) || 0,
+        height: Number(msg.video.height) || 0,
+      };
+      const media = resolveMessageMediaForMobile(runner, archiveKey, msg);
+      if (media.length > 0) out.media = media;
+    }
+    return out;
   }
   if (role === 'error') {
     return {
@@ -116,6 +254,80 @@ function projectMessageForMobile(msg) {
     };
   }
   return null;
+}
+
+function projectTelemetryForMobile(record, activeRun, runner) {
+  const metrics = (activeRun?.state?.metrics && typeof activeRun.state.metrics === 'object'
+    ? activeRun.state.metrics
+    : (record?.metrics && typeof record.metrics === 'object' ? record.metrics : null));
+  const baseThinkingMs = Number(record?.thinkingMs) || 0;
+  const liveThinkDelta = activeRun && !activeRun.finished && Number.isFinite(record?.thinkingStartedAt)
+    ? Math.max(0, Date.now() - record.thinkingStartedAt)
+    : 0;
+  return {
+    engineState: String(metrics?.engineState || (activeRun && !activeRun.finished ? 'starting' : 'idle')),
+    tps: Number(metrics?.tps) || 0,
+    avgTps: Number(metrics?.avgTps) || 0,
+    prefillTps: Number(metrics?.prefillTps) || 0,
+    prefillPct: Number.isFinite(Number(metrics?.prefillPct)) ? Number(metrics.prefillPct) : null,
+    loadPercent: Number.isFinite(Number(metrics?.loadPercent)) ? Number(metrics.loadPercent) : null,
+    contextTokens: Math.max(0, Number(metrics?.contextTokens) || 0),
+    contextWindow: Math.max(
+      1,
+      Number(metrics?.contextWindow || activeRun?.contextWindow || runner?.contextWindow || 131072),
+    ),
+    compactionRatio: Number(runner?.compactionRatio) || 0.8,
+    step: Math.max(0, Number(metrics?.step || activeRun?.currentStep) || 0),
+    lastOutputTokens: Math.max(0, Number(metrics?.lastOutputTokens) || 0),
+    totalOutputTokens: Math.max(0, Number(metrics?.totalOutputTokens) || 0),
+    decodeMs: Math.max(0, Number(metrics?.decodeMs || metrics?.inferMs) || 0),
+    totalInferMs: Math.max(0, Number(metrics?.totalInferMs) || 0),
+    thinkingMs: baseThinkingMs + liveThinkDelta,
+    detail: sanitizeMobileError(record?.detail || '', ''),
+  };
+}
+
+function projectModelConfigForMobile(modelState) {
+  if (!modelState || typeof modelState !== 'object') return null;
+  const providersList = Array.isArray(modelState.providers?.providers) ? modelState.providers.providers : [];
+  const availableModels = [];
+  for (const prov of providersList) {
+    if (!prov?.enabled) continue;
+    const isLocal = Boolean(
+      prov.kind === 'local'
+      || prov.kind === 'local-basalt'
+      || prov.kind === 'local-strata'
+      || prov.id === 'qwen4-local'
+      || prov.id === 'qwen4-strata-local',
+    );
+    for (const m of (prov.models || [])) {
+      if (!m?.enabled) continue;
+      availableModels.push({
+        providerId: String(prov.id || ''),
+        modelId: String(m.id || ''),
+        displayName: String(m.displayName || m.apiModel || m.id || ''),
+        providerName: String(prov.name || prov.id || ''),
+        isLocal,
+        thinking: m.thinking !== false,
+        defaultContextWindow: Number(m.contextTokenLimit) || 131072,
+        contextOptions: Array.isArray(m.contextOptions) && m.contextOptions.length > 0
+          ? m.contextOptions.map(Number).filter(Number.isFinite)
+          : [16384, 32768, 65536, 98304, 131072, 262144],
+      });
+    }
+  }
+  const activeModel = modelState.model || {};
+  const settings = modelState.settings || {};
+  return {
+    name: String(activeModel.name || 'qwen4-35B-A3B_basalt_mvfp4'),
+    locality: activeModel.isLocalManaged === false ? 'remote' : 'local',
+    phase: String(activeModel.phase || 'ready'),
+    providerId: String(settings.providerId || modelState.providers?.activeProviderId || 'qwen4-local'),
+    modelId: String(settings.modelId || modelState.providers?.activeModelId || 'qwen4-local'),
+    reasoningEffort: String(settings.reasoningEffort || 'high'),
+    contextWindow: Number(settings.contextWindow) || 131072,
+    availableModels,
+  };
 }
 
 function projectPendingQuestionForMobile(pending) {
@@ -194,6 +406,8 @@ function projectMobileState({
   desktopApprovalPending = false,
   accessScope = 'single',
   title = '',
+  modelState = null,
+  resolveTitle = null,
   maxMessages = MAX_DEFAULT_MESSAGES,
   maxBytes = MAX_DEFAULT_STATE_BYTES,
 }) {
@@ -232,7 +446,9 @@ function projectMobileState({
   }
 
   const rawMessages = Array.isArray(record.messages) ? record.messages : [];
-  const projectedAll = rawMessages.map(projectMessageForMobile).filter(Boolean);
+  const projectedAll = rawMessages
+    .map((msg) => projectMessageForMobile(msg, { accessScope: normalizedScope, runner, archiveKey: sharedArchiveKey }))
+    .filter(Boolean);
   let truncated = false;
   let sliced = projectedAll;
   if (sliced.length > maxMessages) {
@@ -259,9 +475,28 @@ function projectMobileState({
     liveAnswer,
     pendingQuestion,
     desktopApprovalPending: Boolean(desktopApprovalPending),
+    telemetry: projectTelemetryForMobile(record, activeRun, runner),
   };
   if (normalizedScope === 'all') {
+    basePayload.memoryMode = String(record.memoryMode || 'write');
+    basePayload.liveThinking = activeRun && !activeRun.finished && !activeRun.cancelled
+      ? String(activeRun.state?.thinking || '')
+      : '';
     basePayload.conversations = projectConversationsForMobile(runner, sharedArchiveKey);
+    const activeRuns = typeof runner.getActiveRunsList === 'function' ? runner.getActiveRunsList() : [];
+    basePayload.backgroundRuns = activeRuns
+      .filter((r) => r && !r.finished && r.archiveKey && r.archiveKey !== sharedArchiveKey)
+      .map((r) => ({
+        archiveKey: r.archiveKey,
+        runId: r.runId || null,
+        title: typeof resolveTitle === 'function' ? resolveTitle(r.archiveKey) : '后台对话',
+        phase: String(r.state?.phase || 'thinking'),
+        waitingQuestion: Boolean(r.pendingQuestionQueue?.length > 0 || r.state?.pendingQuestion),
+      }));
+    const projectedModel = projectModelConfigForMobile(modelState);
+    if (projectedModel) {
+      basePayload.modelConfig = projectedModel;
+    }
   }
 
   while (sliced.length > 0 && Buffer.byteLength(JSON.stringify(basePayload), 'utf8') > maxBytes) {
@@ -506,6 +741,9 @@ class MobileBridge {
     sendAction,
     broadcastChatState,
     onStatusChange,
+    getModelState = null,
+    updateModelConfig = null,
+    openWorkspaceFile = null,
     tailscaleManager = null,
     qrGenerator = null,
     logger = null,
@@ -517,6 +755,9 @@ class MobileBridge {
     this.sendAction = sendAction;
     this.broadcastChatState = typeof broadcastChatState === 'function' ? broadcastChatState : () => {};
     this.onStatusChange = typeof onStatusChange === 'function' ? onStatusChange : () => {};
+    this.getModelState = typeof getModelState === 'function' ? getModelState : null;
+    this.updateModelConfig = typeof updateModelConfig === 'function' ? updateModelConfig : null;
+    this.openWorkspaceFile = typeof openWorkspaceFile === 'function' ? openWorkspaceFile : null;
     this.tailscaleManager = tailscaleManager || createTailscaleServeManager();
     this.qrGenerator = qrGenerator || ((text) => require('qrcode').toDataURL(text, { margin: 1, width: 220 }));
     this.logger = typeof logger === 'function' ? logger : () => {};
@@ -528,6 +769,7 @@ class MobileBridge {
     this.pairTtlMs = Number(options.pairTtlMs) || DEFAULT_PAIR_TTL_MS;
     this.pairWaitTimeoutMs = Number(options.pairWaitTimeoutMs) || DEFAULT_PAIR_WAIT_MS;
     this.heartbeatMs = Number(options.heartbeatMs) || DEFAULT_HEARTBEAT_MS;
+    this.telemetryIntervalMs = Math.max(100, Number(options.telemetryIntervalMs) || 500);
     this.maxSseClients = Number(options.maxSseClients) || DEFAULT_MAX_SSE_CLIENTS;
     this.maxSseBufferBytes = Number(options.maxSseBufferBytes) || DEFAULT_MAX_SSE_BUFFER_BYTES;
     this.opCacheMax = Number(options.opCacheMax) || DEFAULT_OP_CACHE_MAX;
@@ -571,6 +813,8 @@ class MobileBridge {
     this._onRunnerState = (snap) => this.handleRunnerState(snap);
     this._onLiveAnswer = (payload) => this.handleRunnerLiveAnswer(payload);
     this._lastProjected = null;
+    this._telemetryTimer = null;
+    this._lastTelemetryWasBusy = false;
   }
 
   isRunning() {
@@ -677,6 +921,7 @@ class MobileBridge {
       this._lastProjected = this.computeCurrentProjection();
       this.runner.on('state', this._onRunnerState);
       this.runner.on('live-answer', this._onLiveAnswer);
+      this.startTelemetryLoop();
       await this.refreshPairingTicket();
       this.notifyStatus();
       return this.getStatus();
@@ -714,8 +959,9 @@ class MobileBridge {
   }
 
   async stop({ reason = 'stopped', silentErrorPreserve = false } = {}) {
-    this.runner.off('state', this._onRunnerState);
-    this.runner.off('live-answer', this._onLiveAnswer);
+    this.stopTelemetryLoop();
+    this.runner.off?.('state', this._onRunnerState);
+    this.runner.off?.('live-answer', this._onLiveAnswer);
 
     this.rejectPendingPairRequest('手机共享已停止', 503, 'SHARING_STOPPED');
 
@@ -919,6 +1165,11 @@ class MobileBridge {
 
   computeCurrentProjection() {
     if (!this.sharedArchiveKey) return null;
+    const modelState = this.accessScope === 'all' && this.getModelState
+      ? (() => {
+          try { return this.getModelState(); } catch { return null; }
+        })()
+      : null;
     return projectMobileState({
       runner: this.runner,
       sharedArchiveKey: this.sharedArchiveKey,
@@ -926,9 +1177,48 @@ class MobileBridge {
       desktopApprovalPending: this.desktopApprovalPending,
       accessScope: this.accessScope,
       title: this.sharedTitle,
+      modelState,
+      resolveTitle: (key) => this.resolveSharedTitle(key),
       maxMessages: this.maxMessages,
       maxBytes: this.maxStateBytes,
     });
+  }
+
+  startTelemetryLoop() {
+    this.stopTelemetryLoop();
+    this._telemetryTimer = setInterval(() => this.emitTelemetryHeartbeat(), this.telemetryIntervalMs);
+    this._telemetryTimer.unref?.();
+  }
+
+  stopTelemetryLoop() {
+    if (this._telemetryTimer) {
+      clearInterval(this._telemetryTimer);
+      this._telemetryTimer = null;
+    }
+    this._lastTelemetryWasBusy = false;
+  }
+
+  emitTelemetryHeartbeat() {
+    if (!this.enabled || this.paused || this.sseClients.size === 0 || !this.sharedArchiveKey) return;
+    const activeRun = this.runner.getRunForArchiveKey?.(this.sharedArchiveKey) || null;
+    const isActive = Boolean(activeRun && !activeRun.finished);
+    if (!isActive && !this._lastTelemetryWasBusy) return;
+    this._lastTelemetryWasBusy = isActive;
+
+    const record = activeRun?.state || (this.runner.state?.archiveKey === this.sharedArchiveKey ? this.runner.state : null);
+    if (!record) return;
+    const telemetry = projectTelemetryForMobile(record, activeRun, this.runner);
+    const payload = {
+      archiveKey: this.sharedArchiveKey,
+      phase: isActive ? String(activeRun.state?.phase || 'thinking') : normalizeTerminalOrIdlePhase(record.phase),
+      runId: isActive ? activeRun.runId : null,
+      telemetry,
+      timestamp: Date.now(),
+    };
+    if (this.accessScope === 'all') {
+      payload.liveThinking = isActive && !activeRun.cancelled ? String(activeRun.state?.thinking || '') : '';
+    }
+    this.broadcastSse('telemetry', payload);
   }
 
   handleRunnerState(_snapshot) {
@@ -1009,7 +1299,14 @@ class MobileBridge {
     const changedMessages = [];
     for (const msg of next.messages) {
       const old = prevMap.get(msg.id);
-      if (!old || old.text !== msg.text || old.status !== msg.status) {
+      if (
+        !old
+        || old.text !== msg.text
+        || old.status !== msg.status
+        || old.thinking !== msg.thinking
+        || old.durationMs !== msg.durationMs
+        || (old.media?.length || 0) !== (msg.media?.length || 0)
+      ) {
         changedMessages.push(msg);
       }
     }
@@ -1286,6 +1583,52 @@ class MobileBridge {
           return;
         }
         await this.handlePostSelectConversation(req, res, auth.device);
+        return;
+      }
+
+      if (req.method === 'GET' && reqUrl.pathname === '/v1/conversations/delete-info') {
+        this.handleGetDeleteInfo(reqUrl, res);
+        return;
+      }
+
+      if (req.method === 'POST' && reqUrl.pathname === '/v1/conversations/delete') {
+        if (!this.writeRateLimiter.allow(auth.device.deviceId)) {
+          this.sendJson(res, 429, { code: 'RATE_LIMITED', error: '操作过于频繁，请稍后再试。' });
+          return;
+        }
+        await this.handlePostDeleteConversation(req, res, auth.device);
+        return;
+      }
+
+      if (req.method === 'POST' && reqUrl.pathname === '/v1/memory-mode') {
+        if (!this.writeRateLimiter.allow(auth.device.deviceId)) {
+          this.sendJson(res, 429, { code: 'RATE_LIMITED', error: '操作过于频繁，请稍后再试。' });
+          return;
+        }
+        await this.handlePostMemoryMode(req, res, auth.device);
+        return;
+      }
+
+      if (req.method === 'POST' && reqUrl.pathname === '/v1/model-config') {
+        if (!this.writeRateLimiter.allow(auth.device.deviceId)) {
+          this.sendJson(res, 429, { code: 'RATE_LIMITED', error: '操作过于频繁，请稍后再试。' });
+          return;
+        }
+        await this.handlePostModelConfig(req, res, auth.device);
+        return;
+      }
+
+      if ((req.method === 'GET' || req.method === 'HEAD') && reqUrl.pathname === '/v1/media') {
+        await this.handleGetWorkspaceMedia(req, res, reqUrl);
+        return;
+      }
+
+      if (req.method === 'POST' && reqUrl.pathname === '/v1/media/open-desktop') {
+        if (!this.writeRateLimiter.allow(auth.device.deviceId)) {
+          this.sendJson(res, 429, { code: 'RATE_LIMITED', error: '操作过于频繁，请稍后再试。' });
+          return;
+        }
+        await this.handlePostOpenMediaDesktop(req, res, auth.device);
         return;
       }
 
@@ -1998,11 +2341,28 @@ class MobileBridge {
 
   async handlePostMessage(req, res, device) {
     const body = await this.readJsonBody(req);
-    this.validateStrictKeys(body, new Set(['archiveKey', 'operationId', 'prompt']));
+    const allowed = this.accessScope === 'all'
+      ? new Set(['archiveKey', 'operationId', 'prompt', 'quotes', 'references'])
+      : new Set(['archiveKey', 'operationId', 'prompt']);
+    this.validateStrictKeys(body, allowed);
     const archiveKey = this.validateSharedArchiveKey(body.archiveKey);
     const operationId = this.validateOperationId(body.operationId);
     const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    if (!prompt || prompt.length > MAX_PROMPT_CHARS) {
+    const safeQuotes = this.accessScope === 'all' && Array.isArray(body.quotes)
+      ? body.quotes
+        .filter((q) => q && typeof q === 'object' && typeof q.text === 'string' && q.text.trim())
+        .slice(0, 20)
+        .map((q) => ({
+          text: q.text.trim().slice(0, 4000),
+          role: typeof q.role === 'string' ? q.role.slice(0, 32) : 'assistant',
+          ...(typeof q.messageId === 'string' && q.messageId ? { messageId: q.messageId.slice(0, 128) } : {}),
+        }))
+      : [];
+    const safeReferences = this.accessScope === 'all' && Array.isArray(body.references)
+      ? [...new Set(body.references.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()))].slice(0, 10)
+      : [];
+
+    if ((!prompt && safeQuotes.length === 0 && safeReferences.length === 0) || prompt.length > MAX_PROMPT_CHARS) {
       const err = new Error('消息正文去除首尾空白后须为 1–32000 字符。');
       err.statusCode = 400;
       err.code = 'INVALID_INPUT';
@@ -2013,7 +2373,7 @@ class MobileBridge {
       device,
       archiveKey,
       operationId,
-      payloadForHash: { op: 'message', archiveKey, prompt },
+      payloadForHash: { op: 'message', archiveKey, prompt, quotes: safeQuotes, references: safeReferences },
       execute: async () => {
         const preflightCheck = () => {
           if (!this.enabled) {
@@ -2071,6 +2431,9 @@ class MobileBridge {
         await this.sendAction({
           prompt,
           source: 'mobile',
+          accessScope: this.accessScope,
+          quotes: safeQuotes,
+          references: safeReferences,
           expectedArchiveKey: archiveKey,
           preflightCheck,
         });
@@ -2088,6 +2451,290 @@ class MobileBridge {
       },
     });
 
+    this.sendJson(res, result.statusCode, result.body);
+  }
+
+  handleGetDeleteInfo(reqUrl, res) {
+    this.requireFullScope();
+    const archiveKey = String(reqUrl.searchParams.get('archiveKey') || '').trim();
+    if (!archiveKey || !this.conversationExists(archiveKey)) {
+      this.sendJson(res, 404, { code: 'CONVERSATION_NOT_FOUND', error: '目标会话不存在或已被删除。' });
+      return;
+    }
+    if (typeof this.runner.inspectConversationDelete !== 'function') {
+      this.sendJson(res, 503, { code: 'HOST_UNAVAILABLE', error: '桌面端不支持查询会话删除信息。' });
+      return;
+    }
+    const info = this.runner.inspectConversationDelete(archiveKey);
+    this.sendJson(res, 200, {
+      archiveKey,
+      title: String(info.title || '新对话').slice(0, 120),
+      messageCount: Number(info.messageCount) || 0,
+      busyRunning: Boolean(info.busyRunning),
+      folder: {
+        isolated: Boolean(info.folder?.isolated),
+        exists: Boolean(info.folder?.exists),
+        fileCount: Number(info.folder?.fileCount) || 0,
+        totalBytes: Number(info.folder?.totalBytes) || 0,
+      },
+    });
+  }
+
+  async handlePostDeleteConversation(req, res, device) {
+    this.requireFullScope();
+    const body = await this.readJsonBody(req);
+    this.validateStrictKeys(body, new Set(['archiveKey', 'deleteWorkspace', 'operationId']));
+    const operationId = this.validateOperationId(body.operationId);
+    const archiveKey = typeof body.archiveKey === 'string' ? body.archiveKey.trim() : '';
+    if (!archiveKey) {
+      const err = new Error('缺少 archiveKey。');
+      err.statusCode = 400;
+      err.code = 'INVALID_INPUT';
+      throw err;
+    }
+    const deleteWorkspace = body.deleteWorkspace === true;
+
+    const result = await this.runIdempotentOperation({
+      device,
+      archiveKey: '__conversations__',
+      operationId,
+      payloadForHash: { op: 'delete_conversation', archiveKey, deleteWorkspace },
+      execute: async () => {
+        this.requireFullScope();
+        if (typeof this.runner.deleteConversation !== 'function') {
+          const err = new Error('桌面端不支持删除会话。');
+          err.statusCode = 503;
+          err.code = 'HOST_UNAVAILABLE';
+          throw err;
+        }
+        const delRes = this.runner.deleteConversation({
+          conversationId: archiveKey,
+          deleteWorkspace,
+        });
+        const nextKey = this.runner.state?.archiveKey || delRes?.snapshot?.archiveKey;
+        if (nextKey) {
+          this.sharedArchiveKey = nextKey;
+          this.sharedTitle = this.resolveSharedTitle(nextKey);
+        }
+        const snap = this.computeCurrentProjection();
+        if (snap) {
+          this.revision += 1;
+          snap.revision = this.revision;
+          this._lastProjected = snap;
+          this.broadcastSse('snapshot', snap);
+        }
+        this.broadcastChatState();
+        this.notifyStatus();
+        return {
+          statusCode: 200,
+          body: {
+            accepted: true,
+            operationId,
+            deletedId: archiveKey,
+            deletedWorkspace: Boolean(delRes?.deletedWorkspace),
+            snapshot: snap,
+          },
+        };
+      },
+    });
+    this.sendJson(res, result.statusCode, result.body);
+  }
+
+  async handlePostMemoryMode(req, res, device) {
+    const body = await this.readJsonBody(req);
+    this.validateStrictKeys(body, new Set(['archiveKey', 'mode', 'operationId']));
+    const archiveKey = this.validateSharedArchiveKey(body.archiveKey);
+    const operationId = this.validateOperationId(body.operationId);
+    const mode = typeof body.mode === 'string' ? body.mode.trim() : '';
+    if (!['write', 'read', 'off'].includes(mode)) {
+      const err = new Error('记忆模式仅支持 write / read / off。');
+      err.statusCode = 400;
+      err.code = 'INVALID_INPUT';
+      throw err;
+    }
+
+    const result = await this.runIdempotentOperation({
+      device,
+      archiveKey,
+      operationId,
+      payloadForHash: { op: 'memory_mode', archiveKey, mode },
+      execute: async () => {
+        if (typeof this.runner.setMemoryMode !== 'function') {
+          const err = new Error('桌面端不支持修改记忆模式。');
+          err.statusCode = 503;
+          err.code = 'HOST_UNAVAILABLE';
+          throw err;
+        }
+        const nextState = this.runner.setMemoryMode(archiveKey, mode);
+        this.broadcastChatState(nextState);
+        const snap = this.computeCurrentProjection();
+        if (snap) {
+          this.revision += 1;
+          snap.revision = this.revision;
+          this._lastProjected = snap;
+          this.broadcastSse('snapshot', snap);
+        }
+        return {
+          statusCode: 200,
+          body: {
+            accepted: true,
+            archiveKey,
+            memoryMode: mode,
+            operationId,
+            snapshot: snap,
+          },
+        };
+      },
+    });
+    this.sendJson(res, result.statusCode, result.body);
+  }
+
+  async handlePostModelConfig(req, res, device) {
+    this.requireFullScope();
+    const body = await this.readJsonBody(req);
+    this.validateStrictKeys(body, new Set(['providerId', 'modelId', 'reasoningEffort', 'contextWindow', 'resetModelDefaults', 'operationId']));
+    const operationId = this.validateOperationId(body.operationId);
+    const patch = {};
+    if (typeof body.providerId === 'string' && body.providerId.trim()) patch.providerId = body.providerId.trim();
+    if (typeof body.modelId === 'string' && body.modelId.trim()) patch.modelId = body.modelId.trim();
+    if (typeof body.reasoningEffort === 'string' && body.reasoningEffort.trim()) patch.reasoningEffort = body.reasoningEffort.trim();
+    if (body.contextWindow !== undefined) patch.contextWindow = Number(body.contextWindow);
+    if (body.resetModelDefaults === true) patch.resetModelDefaults = true;
+
+    const result = await this.runIdempotentOperation({
+      device,
+      archiveKey: '__model_config__',
+      operationId,
+      payloadForHash: { op: 'model_config', patch },
+      execute: async () => {
+        this.requireFullScope();
+        if (typeof this.updateModelConfig !== 'function') {
+          const err = new Error('桌面端未开放远程模型配置修改。');
+          err.statusCode = 503;
+          err.code = 'HOST_UNAVAILABLE';
+          throw err;
+        }
+        this.updateModelConfig(patch);
+        const snap = this.computeCurrentProjection();
+        if (snap) {
+          this.revision += 1;
+          snap.revision = this.revision;
+          this._lastProjected = snap;
+          this.broadcastSse('snapshot', snap);
+        }
+        return {
+          statusCode: 200,
+          body: {
+            accepted: true,
+            operationId,
+            snapshot: snap,
+          },
+        };
+      },
+    });
+    this.sendJson(res, result.statusCode, result.body);
+  }
+
+  async handleGetWorkspaceMedia(req, res, reqUrl) {
+    this.requireFullScope();
+    const archiveKey = String(reqUrl.searchParams.get('archiveKey') || '').trim();
+    const relativePath = String(reqUrl.searchParams.get('path') || '').trim();
+    if (!archiveKey || !relativePath || !this.conversationExists(archiveKey)) {
+      this.sendJson(res, 404, { code: 'MEDIA_NOT_FOUND', error: '媒体文件不存在。' });
+      return;
+    }
+    const workspaceDir = this.runner.resolveWorkspaceForArchiveKey?.(archiveKey);
+    const file = workspaceDir ? resolveWorkspaceFile(workspaceDir, relativePath, { requireVideo: false }) : null;
+    const mediaInfo = file ? getMobileMediaMimeType(file.fullPath) : null;
+    if (!file || !mediaInfo) {
+      this.sendJson(res, 404, { code: 'MEDIA_NOT_FOUND', error: '工作区内未找到受支持的媒体文件。' });
+      return;
+    }
+
+    const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+    const baseHeaders = {
+      'Content-Type': mediaInfo.mimeType,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    };
+
+    if (rangeHeader) {
+      const range = parseByteRange(rangeHeader, file.size);
+      if (!range || range.invalid) {
+        res.writeHead(416, { 'Content-Range': `bytes */${file.size}` });
+        res.end();
+        return;
+      }
+      res.writeHead(206, {
+        ...baseHeaders,
+        'Content-Range': `bytes ${range.start}-${range.end}/${file.size}`,
+        'Content-Length': String(range.end - range.start + 1),
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      await new Promise((resolve) => {
+        const rs = fs.createReadStream(file.fullPath, { start: range.start, end: range.end });
+        rs.once('end', resolve);
+        rs.once('error', () => { try { res.destroy(); } catch {} resolve(); });
+        req.once('close', () => { try { rs.destroy(); } catch {} resolve(); });
+        rs.pipe(res);
+      });
+      return;
+    }
+
+    res.writeHead(200, {
+      ...baseHeaders,
+      'Content-Length': String(file.size),
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    await new Promise((resolve) => {
+      const rs = fs.createReadStream(file.fullPath);
+      rs.once('end', resolve);
+      rs.once('error', () => { try { res.destroy(); } catch {} resolve(); });
+      req.once('close', () => { try { rs.destroy(); } catch {} resolve(); });
+      rs.pipe(res);
+    });
+  }
+
+  async handlePostOpenMediaDesktop(req, res, device) {
+    this.requireFullScope();
+    const body = await this.readJsonBody(req);
+    this.validateStrictKeys(body, new Set(['archiveKey', 'relativePath', 'operationId']));
+    const archiveKey = this.validateSharedArchiveKey(body.archiveKey);
+    const operationId = this.validateOperationId(body.operationId);
+    const relativePath = typeof body.relativePath === 'string' ? body.relativePath.trim() : '';
+    if (!relativePath) {
+      const err = new Error('缺少 relativePath。');
+      err.statusCode = 400;
+      err.code = 'INVALID_INPUT';
+      throw err;
+    }
+    const result = await this.runIdempotentOperation({
+      device,
+      archiveKey,
+      operationId,
+      payloadForHash: { op: 'open_media_desktop', archiveKey, relativePath },
+      execute: async () => {
+        this.requireFullScope();
+        if (typeof this.openWorkspaceFile !== 'function') {
+          const err = new Error('桌面端未开放远程打开文件能力。');
+          err.statusCode = 503;
+          err.code = 'HOST_UNAVAILABLE';
+          throw err;
+        }
+        await this.openWorkspaceFile({ archiveKey, relativePath });
+        return {
+          statusCode: 200,
+          body: { accepted: true, operationId },
+        };
+      },
+    });
     this.sendJson(res, result.statusCode, result.body);
   }
 

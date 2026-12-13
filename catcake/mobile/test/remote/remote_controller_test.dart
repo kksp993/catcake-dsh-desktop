@@ -118,18 +118,166 @@ class FakeRemoteTransport implements RemoteTransport {
   Stream<RemoteSseEvent> openEvents(RemoteCredentials creds) =>
       sseController.stream;
 
+  List<RemoteQuoteItem> lastQuotes = const [];
+  List<String> lastReferences = const [];
+  int inspectDeleteCount = 0;
+  int deleteCount = 0;
+  int setMemoryModeCount = 0;
+  int updateModelConfigCount = 0;
+  int fetchMediaCount = 0;
+  int openMediaCount = 0;
+  String? lastMemoryMode;
+  String? lastProviderId;
+  String? lastModelId;
+  String? lastReasoningEffort;
+  int? lastContextWindow;
+  RemoteDeleteInspectInfo? inspectDeleteResult;
+  RemoteSnapshot? snapshot;
+  RemoteSnapshot? Function(String archiveKey, bool deleteWorkspace)? onDeleteConversation;
+  RemoteSnapshot? Function(String archiveKey, String mode)? onSetMemoryMode;
+  RemoteSnapshot? Function({
+    String? providerId,
+    String? modelId,
+    String? reasoningEffort,
+    int? contextWindow,
+  })? onUpdateModelConfig;
+
   @override
   Future<String?> sendMessage({
     required RemoteCredentials creds,
     String? archiveKey,
     required String operationId,
     required String prompt,
+    List<RemoteQuoteItem> quotes = const [],
+    List<String> references = const [],
   }) async {
     sendCount += 1;
     lastPrompt = prompt;
     lastArchiveKey = archiveKey ?? creds.archiveKey;
+    lastQuotes = List<RemoteQuoteItem>.from(quotes);
+    lastReferences = List<String>.from(references);
     if (onSendMessage != null) return onSendMessage!(operationId, prompt);
     return 'run-1';
+  }
+
+  @override
+  Future<RemoteDeleteInspectInfo> inspectConversationDelete({
+    required RemoteCredentials creds,
+    required String archiveKey,
+  }) async {
+    inspectDeleteCount += 1;
+    return inspectDeleteResult ??
+        RemoteDeleteInspectInfo(
+          archiveKey: archiveKey,
+          title: '待删对话',
+          messageCount: 3,
+          folderIsolated: true,
+          folderExists: true,
+          fileCount: 2,
+          totalBytes: 2048,
+        );
+  }
+
+  @override
+  Future<RemoteSnapshot?> deleteConversation({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required bool deleteWorkspace,
+    required String operationId,
+  }) async {
+    deleteCount += 1;
+    if (onDeleteConversation != null) {
+      return onDeleteConversation!(archiveKey, deleteWorkspace);
+    }
+    return snapshot ?? const RemoteSnapshot(
+      archiveKey: 'conv_A',
+      revision: 1,
+      messages: [],
+      phase: 'idle',
+    );
+  }
+
+  @override
+  Future<RemoteSnapshot?> setMemoryMode({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String mode,
+    required String operationId,
+  }) async {
+    setMemoryModeCount += 1;
+    lastMemoryMode = mode;
+    if (onSetMemoryMode != null) {
+      return onSetMemoryMode!(archiveKey, mode);
+    }
+    return snapshot ?? const RemoteSnapshot(
+      archiveKey: 'conv_A',
+      revision: 1,
+      messages: [],
+      phase: 'idle',
+    );
+  }
+
+  @override
+  Future<RemoteSnapshot?> updateModelConfig({
+    required RemoteCredentials creds,
+    required String operationId,
+    String? providerId,
+    String? modelId,
+    String? reasoningEffort,
+    int? contextWindow,
+  }) async {
+    updateModelConfigCount += 1;
+    lastProviderId = providerId;
+    lastModelId = modelId;
+    lastReasoningEffort = reasoningEffort;
+    lastContextWindow = contextWindow;
+    if (onUpdateModelConfig != null) {
+      return onUpdateModelConfig!(
+        providerId: providerId,
+        modelId: modelId,
+        reasoningEffort: reasoningEffort,
+        contextWindow: contextWindow,
+      );
+    }
+    return snapshot ?? const RemoteSnapshot(
+      archiveKey: 'conv_A',
+      revision: 1,
+      messages: [],
+      phase: 'idle',
+    );
+  }
+
+  @override
+  Future<List<int>> fetchWorkspaceMediaBytes({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+  }) async {
+    fetchMediaCount += 1;
+    return const [137, 80, 78, 71];
+  }
+
+  @override
+  Future<File> downloadWorkspaceMediaToFile({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+    required File destinationFile,
+  }) async {
+    fetchMediaCount += 1;
+    destinationFile.parent.createSync(recursive: true);
+    destinationFile.writeAsBytesSync(const [0, 0, 0, 24]);
+    return destinationFile;
+  }
+
+  @override
+  Future<void> openMediaOnDesktop({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+    required String operationId,
+  }) async {
+    openMediaCount += 1;
   }
 
   @override
@@ -603,6 +751,151 @@ void main() {
     expect(installer.installCalls, 2);
     expect(transport.downloadAppUpdateCount, 1);
     expect(ctrl.awaitingInstallPermission, false);
+
+    ctrl.dispose();
+  });
+
+  test('telemetry 0.5s SSE heartbeat, quotes/refs, memory mode, model config, and deleteConversation', () async {
+    final transport = FakeRemoteTransport();
+    final store = InMemoryRemoteCredentialStore();
+    const creds = RemoteCredentials(
+      baseUrl: 'https://pc.tail.ts.net:8443/v1',
+      token: 'tok-all',
+      deviceId: 'dev-all',
+      archiveKey: 'conv_A',
+      deviceName: 'Pixel',
+      accessScope: RemoteAccessScope.all,
+    );
+    await store.save(creds);
+
+    transport.onFetchState = (_) => const RemoteSnapshot(
+      archiveKey: 'conv_A',
+      accessScope: RemoteAccessScope.all,
+      title: '会话 A',
+      revision: 10,
+      messages: [],
+      phase: 'running',
+      runId: 'run-a',
+      memoryMode: 'write',
+      modelConfig: RemoteModelConfig(
+        name: 'qwen4-35B-A3B_basalt_mvfp4',
+        locality: 'local',
+        phase: 'ready',
+        providerId: 'qwen4-local',
+        modelId: 'qwen4-local',
+        reasoningEffort: 'high',
+        contextWindow: 131072,
+        availableModels: [
+          RemoteModelOption(
+            providerId: 'qwen4-local',
+            modelId: 'qwen4-local',
+            displayName: 'qwen4-35B-A3B_basalt_mvfp4',
+          ),
+        ],
+      ),
+      conversations: [
+        RemoteConversationSummary(id: 'conv_A', title: '会话 A', updatedAt: 200),
+        RemoteConversationSummary(id: 'conv_B', title: '会话 B', updatedAt: 100),
+      ],
+    );
+
+    final ctrl = RemoteController(transport: transport, credentialStore: store);
+    await ctrl.initialize();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(ctrl.hasFullConversationAccess, true);
+    expect(ctrl.memoryMode, 'write');
+    expect(ctrl.modelConfig?.reasoningEffort, 'high');
+
+    // Simulate 0.5s telemetry SSE heartbeat (does not disrupt revision monotonic sequence)
+    transport.sseController.add(
+      const RemoteSseEvent(
+        event: 'telemetry',
+        data: {
+          'archiveKey': 'conv_A',
+          'phase': 'streaming',
+          'runId': 'run-a',
+          'liveThinking': '正在推导第 2 步',
+          'telemetry': {
+            'engineState': 'generating',
+            'tps': 42.6,
+            'avgTps': 39.4,
+            'contextTokens': 16384,
+            'contextWindow': 131072,
+            'step': 2,
+          },
+        },
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    expect(ctrl.telemetry.tps, closeTo(42.6, 0.01));
+    expect(ctrl.telemetry.contextTokens, 16384);
+    expect(ctrl.telemetry.engineState, 'generating');
+    expect(ctrl.liveThinking, '正在推导第 2 步');
+    expect(ctrl.lastRevision, 10);
+
+    // Quotes & conversation references submitted and cleared cleanly
+    ctrl.addQuote(const RemoteQuoteItem(text: '引用一段正文', role: 'assistant', messageId: 'm1'));
+    ctrl.addReferenceConversation(
+      const RemoteConversationSummary(id: 'conv_B', title: '会话 B', updatedAt: 100),
+    );
+    expect(ctrl.pendingQuotes.length, 1);
+    expect(ctrl.pendingReferences.length, 1);
+    await ctrl.sendMessage('结合以上引用继续分析');
+    expect(transport.lastQuotes.length, 1);
+    expect(transport.lastQuotes.first.text, '引用一段正文');
+    expect(transport.lastReferences, ['conv_B']);
+    expect(ctrl.pendingQuotes, isEmpty);
+    expect(ctrl.pendingReferences, isEmpty);
+
+    // Memory mode & model config updates apply returned snapshot
+    transport.onSetMemoryMode = (archiveKey, mode) => RemoteSnapshot(
+          archiveKey: archiveKey,
+          accessScope: RemoteAccessScope.all,
+          title: '会话 A',
+          revision: 11,
+          messages: const [],
+          phase: 'idle',
+          memoryMode: mode,
+        );
+    await ctrl.setMemoryMode('read');
+    expect(transport.lastMemoryMode, 'read');
+    expect(ctrl.memoryMode, 'read');
+
+    transport.onUpdateModelConfig = ({providerId, modelId, reasoningEffort, contextWindow}) =>
+        RemoteSnapshot(
+          archiveKey: 'conv_A',
+          accessScope: RemoteAccessScope.all,
+          title: '会话 A',
+          revision: 12,
+          messages: const [],
+          phase: 'idle',
+          modelConfig: RemoteModelConfig(
+            providerId: providerId ?? 'qwen4-local',
+            modelId: modelId ?? 'qwen4-local',
+            reasoningEffort: reasoningEffort ?? 'medium',
+            contextWindow: contextWindow ?? 65536,
+          ),
+        );
+    await ctrl.updateModelConfig(reasoningEffort: 'medium', contextWindow: 65536);
+    expect(transport.lastReasoningEffort, 'medium');
+    expect(transport.lastContextWindow, 65536);
+    expect(ctrl.modelConfig?.contextWindow, 65536);
+
+    // Delete conversation updates state
+    transport.onDeleteConversation = (archiveKey, deleteWorkspace) => const RemoteSnapshot(
+          archiveKey: 'conv_B',
+          accessScope: RemoteAccessScope.all,
+          title: '会话 B',
+          revision: 13,
+          messages: [],
+          phase: 'idle',
+        );
+    final deleted = await ctrl.deleteConversation('conv_A', deleteWorkspace: true);
+    expect(deleted, true);
+    expect(transport.deleteCount, 1);
+    expect(ctrl.currentArchiveKey, 'conv_B');
 
     ctrl.dispose();
   });

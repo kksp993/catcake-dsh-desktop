@@ -46,10 +46,15 @@
     bubble.classList.add('show');
     clearTimeout(bubbleTimer);
     bubbleTimer = setTimeout(() => bubble.classList.remove('show'), ms || 5000);
+    window.api.showBubble?.(text, ms || 5000);
   }
 
-  // 暴露给 interact.js（本地点击猫猫糕时触发）
-  window.showPetBubble = showBubble;
+  // 若 dsh-pet.js 已注入浮层气泡，优先复用浮层气泡
+  const existingShowBubble = window.showPetBubble;
+  if (!existingShowBubble) {
+    window.showPetBubble = showBubble;
+  }
+  const emitBubble = (text, ms) => (window.showPetBubble ? window.showPetBubble(text, ms) : showBubble(text, ms));
 
   async function notify(title, body) {
     try {
@@ -82,14 +87,14 @@
       } else if (window.cakeAction) window.cakeAction();
       window.playMeow();
       window.cakeGlow(3000);
-      showBubble(`✨ ${name} 戳了戳你`, 4000);
+      emitBubble(`✨ ${name} 戳了戳你`, 4000);
       notify('桌宠猫猫糕', `${name} 向你发送了提醒`);
     } else {
       // 收到文字消息 = 说话动作（Talk01）；剪辑缺失或 2D 模式退回随机动作
       if (!pet || !pet.play('Talk01')) { if (window.cakeAction) window.cakeAction(); }
       window.playMeow();
       window.cakeGlow(2000);
-      showBubble(`${name}: ${row.content}`, 8000);
+      emitBubble(`${name}: ${row.content}`, 8000);
       notify(`桌宠猫猫糕 - ${name}`, row.content);
     }
   }

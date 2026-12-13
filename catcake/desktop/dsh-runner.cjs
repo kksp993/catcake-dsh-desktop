@@ -1158,7 +1158,7 @@ class DshRunner extends EventEmitter {
     const independent = runState.memoryMode === 'off';
     const videoPlan = planVideoTurn(promptText, independent ? [] : runState.messages, !independent && runState.videoTask);
     const { videoOnly } = videoPlan;
-    const localChat = isPrivateModel(active) && !videoOnly && input?.source !== 'mobile';
+    const localChat = isPrivateModel(active) && !videoOnly && (input?.source !== 'mobile' || input?.accessScope === 'all');
     const memoryMode = localChat ? runState.memoryMode : 'off';
     const plainMessage = !hasAttachments && !hasReferences && !hasQuotes;
     const remember = plainMessage && /^请?记住[：:,，]\s*(.+)$/u.exec(promptText);

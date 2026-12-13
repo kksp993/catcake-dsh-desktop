@@ -37,25 +37,34 @@ class _MainScaffoldState extends State<MainScaffold> {
   RealtimeChannel? _inboxChannel;
   StreamSubscription<AuthState>? _authSub;
 
-  /// Supabase 初始化失败（如服务器配置为空）时 instance 会抛异常，先探测
-  static bool get _sbReady {
-    try {
-      Supabase.instance.client;
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
+  /// Supabase 初始化失败（如服务器配置为空）时返回 false；支持 ServerPage 热切换后生效
+  static bool get _sbReady => Api.isReady;
 
   bool get _loggedIn =>
-      _sbReady && Supabase.instance.client.auth.currentSession != null;
+      _sbReady && Api.sb.auth.currentSession != null;
 
   @override
   void initState() {
     super.initState();
+    Api.serverVersion.addListener(_onServerChanged);
+    _bindAuthAndInbox();
+  }
+
+  void _onServerChanged() {
+    _bindAuthAndInbox();
+    if (mounted) setState(() {});
+  }
+
+  void _bindAuthAndInbox() {
+    _authSub?.cancel();
+    _authSub = null;
+    _inboxChannel?.unsubscribe();
+    _inboxChannel = null;
+    _inboxPoll?.cancel();
+    _inboxPoll = null;
     if (!_sbReady) return;
     // 登录态变化时刷新（登录成功后好友/群组页自动解锁）
-    _authSub = Supabase.instance.client.auth.onAuthStateChange.listen((_) {
+    _authSub = Api.sb.auth.onAuthStateChange.listen((_) {
       if (mounted) setState(() {});
       _syncInbox();
     });
@@ -67,7 +76,7 @@ class _MainScaffoldState extends State<MainScaffold> {
   void _syncInbox() {
     if (!_sbReady) return;
     if (_loggedIn && _inboxChannel == null) {
-      _inboxChannel = Supabase.instance.client
+      _inboxChannel = Api.sb
           .channel('global-inbox-${DateTime.now().millisecondsSinceEpoch}')
           .onPostgresChanges(
             event: PostgresChangeEvent.insert,
@@ -112,7 +121,7 @@ class _MainScaffoldState extends State<MainScaffold> {
     _inboxPoll = Timer.periodic(const Duration(seconds: 6), (_) async {
       if (!_loggedIn) return;
       try {
-        final rows = await Supabase.instance.client
+        final rows = await Api.sb
             .from('messages')
             .select()
             .gt('created_at', _pollTs)
@@ -129,6 +138,7 @@ class _MainScaffoldState extends State<MainScaffold> {
 
   @override
   void dispose() {
+    Api.serverVersion.removeListener(_onServerChanged);
     _authSub?.cancel();
     _inboxChannel?.unsubscribe();
     _inboxPoll?.cancel();

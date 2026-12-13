@@ -35,6 +35,56 @@ abstract class RemoteTransport {
     String? archiveKey,
     required String operationId,
     required String prompt,
+    List<RemoteQuoteItem> quotes = const [],
+    List<String> references = const [],
+  });
+
+  Future<RemoteDeleteInspectInfo> inspectConversationDelete({
+    required RemoteCredentials creds,
+    required String archiveKey,
+  });
+
+  Future<RemoteSnapshot?> deleteConversation({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required bool deleteWorkspace,
+    required String operationId,
+  });
+
+  Future<RemoteSnapshot?> setMemoryMode({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String mode,
+    required String operationId,
+  });
+
+  Future<RemoteSnapshot?> updateModelConfig({
+    required RemoteCredentials creds,
+    required String operationId,
+    String? providerId,
+    String? modelId,
+    String? reasoningEffort,
+    int? contextWindow,
+  });
+
+  Future<List<int>> fetchWorkspaceMediaBytes({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+  });
+
+  Future<File> downloadWorkspaceMediaToFile({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+    required File destinationFile,
+  });
+
+  Future<void> openMediaOnDesktop({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+    required String operationId,
   });
 
   Future<void> submitAnswers({
@@ -340,6 +390,8 @@ class HttpRemoteTransport implements RemoteTransport {
     String? archiveKey,
     required String operationId,
     required String prompt,
+    List<RemoteQuoteItem> quotes = const [],
+    List<String> references = const [],
   }) async {
     final targetArchiveKey = (archiveKey != null && archiveKey.isNotEmpty)
         ? archiveKey
@@ -353,9 +405,192 @@ class HttpRemoteTransport implements RemoteTransport {
         'archiveKey': targetArchiveKey,
         'operationId': operationId,
         'prompt': prompt,
+        if (quotes.isNotEmpty) 'quotes': quotes.map((q) => q.toJson()).toList(),
+        if (references.isNotEmpty) 'references': references,
       },
     );
     return (data['runId'] as String?)?.trim();
+  }
+
+  @override
+  Future<RemoteDeleteInspectInfo> inspectConversationDelete({
+    required RemoteCredentials creds,
+    required String archiveKey,
+  }) async {
+    final qKey = Uri.encodeQueryComponent(archiveKey);
+    final data = await _requestJson(
+      method: 'GET',
+      baseUrl: creds.baseUrl,
+      path: '/conversations/delete-info?archiveKey=$qKey',
+      bearerToken: creds.token,
+    );
+    return RemoteDeleteInspectInfo.fromJson(data);
+  }
+
+  @override
+  Future<RemoteSnapshot?> deleteConversation({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required bool deleteWorkspace,
+    required String operationId,
+  }) async {
+    final data = await _requestJson(
+      method: 'POST',
+      baseUrl: creds.baseUrl,
+      path: '/conversations/delete',
+      bearerToken: creds.token,
+      body: {
+        'archiveKey': archiveKey,
+        'deleteWorkspace': deleteWorkspace,
+        'operationId': operationId,
+      },
+    );
+    final snapJson = data['snapshot'];
+    return snapJson is Map<String, dynamic>
+        ? RemoteSnapshot.fromJson(snapJson)
+        : null;
+  }
+
+  @override
+  Future<RemoteSnapshot?> setMemoryMode({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String mode,
+    required String operationId,
+  }) async {
+    final data = await _requestJson(
+      method: 'POST',
+      baseUrl: creds.baseUrl,
+      path: '/memory-mode',
+      bearerToken: creds.token,
+      body: {
+        'archiveKey': archiveKey,
+        'mode': mode,
+        'operationId': operationId,
+      },
+    );
+    final snapJson = data['snapshot'];
+    return snapJson is Map<String, dynamic>
+        ? RemoteSnapshot.fromJson(snapJson)
+        : null;
+  }
+
+  @override
+  Future<RemoteSnapshot?> updateModelConfig({
+    required RemoteCredentials creds,
+    required String operationId,
+    String? providerId,
+    String? modelId,
+    String? reasoningEffort,
+    int? contextWindow,
+  }) async {
+    final data = await _requestJson(
+      method: 'POST',
+      baseUrl: creds.baseUrl,
+      path: '/model-config',
+      bearerToken: creds.token,
+      body: {
+        'operationId': operationId,
+        if (providerId != null && providerId.isNotEmpty) 'providerId': providerId,
+        if (modelId != null && modelId.isNotEmpty) 'modelId': modelId,
+        if (reasoningEffort != null && reasoningEffort.isNotEmpty)
+          'reasoningEffort': reasoningEffort,
+        if (contextWindow != null && contextWindow > 0)
+          'contextWindow': contextWindow,
+      },
+    );
+    final snapJson = data['snapshot'];
+    return snapJson is Map<String, dynamic>
+        ? RemoteSnapshot.fromJson(snapJson)
+        : null;
+  }
+
+  @override
+  Future<List<int>> fetchWorkspaceMediaBytes({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+  }) async {
+    final qKey = Uri.encodeQueryComponent(archiveKey);
+    final qPath = Uri.encodeQueryComponent(relativePath);
+    final uri = _buildUri(creds.baseUrl, '/media?archiveKey=$qKey&path=$qPath');
+    final req = await _client.getUrl(uri).timeout(const Duration(seconds: 20));
+    req.followRedirects = false;
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${creds.token}');
+    final res = await req.close().timeout(const Duration(seconds: 20));
+    if (res.statusCode >= 300 && res.statusCode < 400) {
+      await res.drain<void>();
+      throw RemoteApiException(
+        statusCode: res.statusCode,
+        code: 'REDIRECT_BLOCKED',
+        message: '拒绝跳转到未知主机（HTTP ${res.statusCode}）。',
+      );
+    }
+    if (res.statusCode != 200) {
+      await res.drain<void>();
+      throw RemoteApiException(
+        statusCode: res.statusCode,
+        code: 'HTTP_${res.statusCode}',
+        message: '获取媒体文件失败（HTTP ${res.statusCode}）',
+      );
+    }
+    final bytes = <int>[];
+    await for (final chunk in res) {
+      bytes.addAll(chunk);
+    }
+    return bytes;
+  }
+
+  @override
+  Future<File> downloadWorkspaceMediaToFile({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+    required File destinationFile,
+  }) async {
+    final qKey = Uri.encodeQueryComponent(archiveKey);
+    final qPath = Uri.encodeQueryComponent(relativePath);
+    final uri = _buildUri(creds.baseUrl, '/media?archiveKey=$qKey&path=$qPath');
+    final req = await _client.getUrl(uri).timeout(const Duration(seconds: 30));
+    req.followRedirects = false;
+    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${creds.token}');
+    final res = await req.close().timeout(const Duration(seconds: 30));
+    if (res.statusCode != 200) {
+      await res.drain<void>();
+      throw RemoteApiException(
+        statusCode: res.statusCode,
+        code: 'HTTP_${res.statusCode}',
+        message: '下载媒体文件失败（HTTP ${res.statusCode}）',
+      );
+    }
+    await destinationFile.parent.create(recursive: true);
+    final sink = destinationFile.openWrite();
+    try {
+      await res.pipe(sink);
+    } finally {
+      await sink.close();
+    }
+    return destinationFile;
+  }
+
+  @override
+  Future<void> openMediaOnDesktop({
+    required RemoteCredentials creds,
+    required String archiveKey,
+    required String relativePath,
+    required String operationId,
+  }) async {
+    await _requestJson(
+      method: 'POST',
+      baseUrl: creds.baseUrl,
+      path: '/media/open-desktop',
+      bearerToken: creds.token,
+      body: {
+        'archiveKey': archiveKey,
+        'relativePath': relativePath,
+        'operationId': operationId,
+      },
+    );
   }
 
   @override

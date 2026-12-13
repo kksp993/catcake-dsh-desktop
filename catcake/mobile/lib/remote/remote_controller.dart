@@ -30,10 +30,18 @@ class RemoteController extends ChangeNotifier {
   String _currentTitle = '';
   final List<RemoteConversationSummary> _conversations = [];
   final List<RemoteMessage> _messages = [];
+  final List<RemoteBackgroundRun> _backgroundRuns = [];
+  final List<RemoteQuoteItem> _pendingQuotes = [];
+  final List<RemoteConversationSummary> _pendingReferences = [];
+  final Map<String, Uint8List> _mediaCache = {};
   bool _truncated = false;
   String _phase = 'idle';
   String? _runId;
   String _liveAnswer = '';
+  String _liveThinking = '';
+  String _memoryMode = 'write';
+  RemoteTelemetry _telemetry = const RemoteTelemetry();
+  RemoteModelConfig? _modelConfig;
   RemotePendingQuestion? _pendingQuestion;
   bool _desktopApprovalPending = false;
   int _lastRevision = 0;
@@ -49,6 +57,7 @@ class RemoteController extends ChangeNotifier {
   bool _submittingAnswer = false;
   bool _cancelling = false;
   bool _switchingConversation = false;
+  bool _updatingConfig = false;
   Future<void>? _checkUpdateFuture;
   bool _checkingUpdate = false;
   bool _updatingApp = false;
@@ -82,10 +91,18 @@ class RemoteController extends ChangeNotifier {
   String get currentTitle => _currentTitle;
   List<RemoteConversationSummary> get conversations => List.unmodifiable(_conversations);
   List<RemoteMessage> get messages => List.unmodifiable(_messages);
+  List<RemoteBackgroundRun> get backgroundRuns => List.unmodifiable(_backgroundRuns);
+  List<RemoteQuoteItem> get pendingQuotes => List.unmodifiable(_pendingQuotes);
+  List<RemoteConversationSummary> get pendingReferences =>
+      List.unmodifiable(_pendingReferences);
   bool get truncated => _truncated;
   String get phase => _phase;
   String? get runId => _runId;
   String get liveAnswer => _liveAnswer;
+  String get liveThinking => _liveThinking;
+  String get memoryMode => _memoryMode;
+  RemoteTelemetry get telemetry => _telemetry;
+  RemoteModelConfig? get modelConfig => _modelConfig;
   RemotePendingQuestion? get pendingQuestion => _pendingQuestion;
   bool get desktopApprovalPending => _desktopApprovalPending;
   int get lastRevision => _lastRevision;
@@ -101,6 +118,7 @@ class RemoteController extends ChangeNotifier {
   bool get isSubmittingAnswer => _submittingAnswer;
   bool get isCancelling => _cancelling;
   bool get isSwitchingConversation => _switchingConversation;
+  bool get isUpdatingConfig => _updatingConfig;
   bool get isCheckingUpdate => _checkingUpdate;
   bool get isUpdatingApp => _updatingApp;
   double get updateProgress => _updateProgress;
@@ -323,6 +341,32 @@ class RemoteController extends ChangeNotifier {
       return;
     }
 
+    if (evt.event == 'telemetry') {
+      final eventKey = (data['archiveKey'] as String? ?? '').trim();
+      if (eventKey.isNotEmpty &&
+          _currentArchiveKey.isNotEmpty &&
+          eventKey != _currentArchiveKey) {
+        return;
+      }
+      final rawTel = data['telemetry'];
+      if (rawTel is Map<String, dynamic>) {
+        _telemetry = RemoteTelemetry.fromJson(rawTel);
+      }
+      if (data['liveThinking'] is String) {
+        _liveThinking = data['liveThinking'] as String;
+      }
+      if (data['phase'] is String) {
+        _phase = (data['phase'] as String).trim();
+      }
+      if (data.containsKey('runId')) {
+        final nextRunId = (data['runId'] as String?)?.trim();
+        _runId = (nextRunId != null && nextRunId.isNotEmpty) ? nextRunId : null;
+      }
+      _recomputeUiState();
+      notifyListeners();
+      return;
+    }
+
     if (evt.event == 'paused') {
       _pauseReason = (data['reason'] as String?) ?? 'switched_conversation';
       _uiState = RemoteUiState.paused;
@@ -405,6 +449,7 @@ class RemoteController extends ChangeNotifier {
       _desktopApprovalPending = data['desktopApprovalPending'] == true;
       if (_phase == 'completed' || _phase == 'cancelled' || _phase == 'error' || _phase == 'idle') {
         _liveAnswer = '';
+        _liveThinking = '';
       }
       _recomputeUiState();
       notifyListeners();
@@ -429,8 +474,18 @@ class RemoteController extends ChangeNotifier {
     }
     _currentTitle = snapshot.title;
     _conversations.clear();
+    _backgroundRuns.clear();
     if (snapshot.accessScope == RemoteAccessScope.all) {
       _conversations.addAll(snapshot.conversations);
+      _backgroundRuns.addAll(snapshot.backgroundRuns);
+    }
+    if (snapshot.telemetry != null) {
+      _telemetry = snapshot.telemetry!;
+    }
+    _memoryMode = snapshot.memoryMode;
+    _liveThinking = snapshot.liveThinking;
+    if (snapshot.modelConfig != null) {
+      _modelConfig = snapshot.modelConfig;
     }
     if (_credentials != null &&
         ((snapshot.archiveKey.isNotEmpty && _credentials!.archiveKey != snapshot.archiveKey) ||
@@ -472,10 +527,43 @@ class RemoteController extends ChangeNotifier {
     _uiState = RemoteUiState.synced;
   }
 
+  void addQuote(RemoteQuoteItem quote) {
+    final text = quote.text.trim();
+    if (text.isEmpty || _pendingQuotes.length >= 20) return;
+    if (_pendingQuotes.any((q) => q.text == text)) return;
+    _pendingQuotes.add(RemoteQuoteItem(
+      text: text.length > 4000 ? text.substring(0, 4000) : text,
+      role: quote.role,
+      messageId: quote.messageId,
+    ));
+    notifyListeners();
+  }
+
+  void removeQuoteAt(int index) {
+    if (index < 0 || index >= _pendingQuotes.length) return;
+    _pendingQuotes.removeAt(index);
+    notifyListeners();
+  }
+
+  void addReferenceConversation(RemoteConversationSummary conv) {
+    if (conv.id.isEmpty || conv.id == currentArchiveKey) return;
+    if (_pendingReferences.any((r) => r.id == conv.id)) return;
+    _pendingReferences.add(conv);
+    notifyListeners();
+  }
+
+  void removeReferenceId(String id) {
+    _pendingReferences.removeWhere((r) => r.id == id);
+    notifyListeners();
+  }
+
   Future<void> sendMessage(String rawText) async {
     final creds = _credentials;
     final trimmed = rawText.trim();
-    if (creds == null || trimmed.isEmpty) return;
+    if (creds == null ||
+        (trimmed.isEmpty && _pendingQuotes.isEmpty && _pendingReferences.isEmpty)) {
+      return;
+    }
     if (trimmed.length > 32000) {
       _errorBanner = '消息长度不能超过 32000 字符。';
       notifyListeners();
@@ -489,14 +577,24 @@ class RemoteController extends ChangeNotifier {
     notifyListeners();
 
     final operationId = _uuid.v4();
+    final quotesToSend = hasFullConversationAccess
+        ? List<RemoteQuoteItem>.from(_pendingQuotes)
+        : const <RemoteQuoteItem>[];
+    final refsToSend = hasFullConversationAccess
+        ? _pendingReferences.map((r) => r.id).toList()
+        : const <String>[];
     try {
       final acceptedRunId = await transport.sendMessage(
         creds: creds,
         archiveKey: currentArchiveKey,
         operationId: operationId,
         prompt: trimmed,
+        quotes: quotesToSend,
+        references: refsToSend,
       );
       if (_disposed) return;
+      _pendingQuotes.clear();
+      _pendingReferences.clear();
       if (acceptedRunId != null && acceptedRunId.isNotEmpty) {
         _runId = acceptedRunId;
         if (_phase == 'idle' || _phase == 'completed' || _phase == 'cancelled' || _phase == 'error') {
@@ -581,9 +679,14 @@ class RemoteController extends ChangeNotifier {
     }
   }
 
-  Future<void> cancelRun() async {
+  Future<void> cancelRun({String? targetArchiveKey, String? targetRunId}) async {
     final creds = _credentials;
-    final activeRunId = _runId;
+    final activeArchiveKey =
+        (targetArchiveKey != null && targetArchiveKey.isNotEmpty)
+            ? targetArchiveKey
+            : currentArchiveKey;
+    final activeRunId =
+        (targetRunId != null && targetRunId.isNotEmpty) ? targetRunId : _runId;
     if (creds == null || activeRunId == null || activeRunId.isEmpty || _cancelling) {
       return;
     }
@@ -595,7 +698,7 @@ class RemoteController extends ChangeNotifier {
     try {
       await transport.cancelRun(
         creds: creds,
-        archiveKey: currentArchiveKey,
+        archiveKey: activeArchiveKey,
         runId: activeRunId,
         operationId: _uuid.v4(),
       );
@@ -688,6 +791,8 @@ class RemoteController extends ChangeNotifier {
         operationId: _uuid.v4(),
       );
       if (_disposed) return;
+      _pendingQuotes.clear();
+      _pendingReferences.clear();
       _applySnapshot(snap);
     } on RemoteApiException catch (e) {
       await _handleApiError(e, scheduleReconnectOnNetwork: false);
@@ -698,6 +803,215 @@ class RemoteController extends ChangeNotifier {
     } finally {
       if (!_disposed) {
         _switchingConversation = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<RemoteDeleteInspectInfo?> inspectConversationDelete(String archiveKey) async {
+    final creds = _credentials;
+    if (creds == null || !hasFullConversationAccess || _disposed) return null;
+    try {
+      return await transport.inspectConversationDelete(
+        creds: creds,
+        archiveKey: archiveKey,
+      );
+    } on RemoteApiException catch (e) {
+      await _handleApiError(e, scheduleReconnectOnNetwork: false);
+      return null;
+    } catch (e) {
+      if (!_disposed) {
+        _errorBanner = '读取删除信息失败：$e';
+        notifyListeners();
+      }
+      return null;
+    }
+  }
+
+  Future<bool> deleteConversation(
+    String archiveKey, {
+    required bool deleteWorkspace,
+  }) async {
+    final creds = _credentials;
+    if (creds == null || !hasFullConversationAccess || _switchingConversation || _disposed) {
+      return false;
+    }
+    _switchingConversation = true;
+    _errorBanner = null;
+    notifyListeners();
+    try {
+      final snap = await transport.deleteConversation(
+        creds: creds,
+        archiveKey: archiveKey,
+        deleteWorkspace: deleteWorkspace,
+        operationId: _uuid.v4(),
+      );
+      if (_disposed) return false;
+      _pendingReferences.removeWhere((r) => r.id == archiveKey);
+      if (snap != null) {
+        _applySnapshot(snap);
+      } else {
+        await resyncNow();
+      }
+      return true;
+    } on RemoteApiException catch (e) {
+      await _handleApiError(e, scheduleReconnectOnNetwork: false);
+      return false;
+    } catch (e) {
+      if (!_disposed) {
+        _errorBanner = '删除对话失败：$e';
+        notifyListeners();
+      }
+      return false;
+    } finally {
+      if (!_disposed) {
+        _switchingConversation = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> setMemoryMode(String mode) async {
+    final creds = _credentials;
+    if (creds == null || _updatingConfig || _disposed) return;
+    _updatingConfig = true;
+    _errorBanner = null;
+    notifyListeners();
+    try {
+      final snap = await transport.setMemoryMode(
+        creds: creds,
+        archiveKey: currentArchiveKey,
+        mode: mode,
+        operationId: _uuid.v4(),
+      );
+      if (_disposed) return;
+      if (snap != null) _applySnapshot(snap);
+    } on RemoteApiException catch (e) {
+      await _handleApiError(e, scheduleReconnectOnNetwork: false);
+    } catch (e) {
+      if (!_disposed) {
+        _errorBanner = '切换记忆模式失败：$e';
+        notifyListeners();
+      }
+    } finally {
+      if (!_disposed) {
+        _updatingConfig = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> updateModelConfig({
+    String? providerId,
+    String? modelId,
+    String? reasoningEffort,
+    int? contextWindow,
+  }) async {
+    final creds = _credentials;
+    if (creds == null || !hasFullConversationAccess || _updatingConfig || _disposed) return;
+    _updatingConfig = true;
+    _errorBanner = null;
+    notifyListeners();
+    try {
+      final snap = await transport.updateModelConfig(
+        creds: creds,
+        operationId: _uuid.v4(),
+        providerId: providerId,
+        modelId: modelId,
+        reasoningEffort: reasoningEffort,
+        contextWindow: contextWindow,
+      );
+      if (_disposed) return;
+      if (snap != null) _applySnapshot(snap);
+    } on RemoteApiException catch (e) {
+      await _handleApiError(e, scheduleReconnectOnNetwork: false);
+    } catch (e) {
+      if (!_disposed) {
+        _errorBanner = '修改模型设置失败：$e';
+        notifyListeners();
+      }
+    } finally {
+      if (!_disposed) {
+        _updatingConfig = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<Uint8List?> fetchWorkspaceMediaBytes({
+    required String archiveKey,
+    required String relativePath,
+  }) async {
+    final creds = _credentials;
+    if (creds == null || _disposed) return null;
+    final key = '$archiveKey::$relativePath';
+    final cached = _mediaCache[key];
+    if (cached != null) return cached;
+    try {
+      final raw = await transport.fetchWorkspaceMediaBytes(
+        creds: creds,
+        archiveKey: archiveKey,
+        relativePath: relativePath,
+      );
+      final bytes = Uint8List.fromList(raw);
+      if (_mediaCache.length >= 16) {
+        _mediaCache.remove(_mediaCache.keys.first);
+      }
+      _mediaCache[key] = bytes;
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<File?> downloadWorkspaceMediaToTemp({
+    required String archiveKey,
+    required String relativePath,
+    required String filename,
+  }) async {
+    final creds = _credentials;
+    if (creds == null || _disposed) return null;
+    try {
+      final installed = _installedAppInfo ?? await apkInstaller.getInstalledAppInfo();
+      final base = installed.updateDir.isNotEmpty
+          ? installed.updateDir
+          : Directory.systemTemp.path;
+      final dest = File('$base${Platform.pathSeparator}media_$filename');
+      return await transport.downloadWorkspaceMediaToFile(
+        creds: creds,
+        archiveKey: archiveKey,
+        relativePath: relativePath,
+        destinationFile: dest,
+      );
+    } catch (e) {
+      if (!_disposed) {
+        _errorBanner = '下载媒体文件失败：$e';
+        notifyListeners();
+      }
+      return null;
+    }
+  }
+
+  Future<void> openMediaOnDesktop({
+    required String archiveKey,
+    required String relativePath,
+  }) async {
+    final creds = _credentials;
+    if (creds == null || _disposed) return;
+    try {
+      await transport.openMediaOnDesktop(
+        creds: creds,
+        archiveKey: archiveKey,
+        relativePath: relativePath,
+        operationId: _uuid.v4(),
+      );
+      if (!_disposed) {
+        _infoBanner = '已在电脑端打开：$relativePath';
+        notifyListeners();
+      }
+    } catch (e) {
+      if (!_disposed) {
+        _errorBanner = '在电脑端打开失败：$e';
         notifyListeners();
       }
     }
@@ -941,11 +1255,19 @@ class RemoteController extends ChangeNotifier {
   void _wipeSensitiveMemory() {
     _messages.clear();
     _conversations.clear();
+    _backgroundRuns.clear();
+    _pendingQuotes.clear();
+    _pendingReferences.clear();
+    _mediaCache.clear();
     _accessScope = RemoteAccessScope.single;
     _currentArchiveKey = '';
     _currentTitle = '';
     _truncated = false;
     _liveAnswer = '';
+    _liveThinking = '';
+    _memoryMode = 'write';
+    _telemetry = const RemoteTelemetry();
+    _modelConfig = null;
     _pendingQuestion = null;
     _runId = null;
     _phase = 'idle';

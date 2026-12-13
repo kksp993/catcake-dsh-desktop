@@ -72,6 +72,9 @@ function createBridgeHarness(context, runner, extra = {}) {
   const bridge = new MobileBridge({
     runner,
     sendAction,
+    getModelState: extra.getModelState || null,
+    updateModelConfig: extra.updateModelConfig || null,
+    openWorkspaceFile: extra.openWorkspaceFile || null,
     tailscaleManager,
     qrGenerator: async (text) => {
       capturedQrPayload = JSON.parse(text);
@@ -413,7 +416,7 @@ test('A04: streaming live replacement sequence 甲 -> 甲乙 -> 空 -> 丙 -> fi
   const stateRes = await httpJson(`${qr.url}/state`, { token: creds.token });
   assert.equal(stateRes.status, 200);
   const toolMsg = stateRes.json.messages.find((m) => m.role === 'tool');
-  assert.deepEqual(Object.keys(toolMsg).sort(), ['id', 'role', 'status', 'time', 'tool']);
+  assert.deepEqual(Object.keys(toolMsg).sort(), ['durationMs', 'id', 'role', 'status', 'time', 'tool']);
   assert.equal(toolMsg.tool, 'read_file');
   assert.equal(toolMsg.status, 'completed');
   assert.equal(stateRes.json.messages.at(-1).text, '丙');
@@ -885,4 +888,289 @@ test('Over-Tailscale APK update endpoint enforces auth, works when paused, never
   assert.equal(status.apkUpdate.available, true);
   assert.equal(status.apkUpdate.fileName, 'app-release.apk');
   assert.equal(runner.state.archiveKey !== archiveA, true);
+});
+
+test('0.5s telemetry SSE, rich all-scope endpoints (delete/memory/model/media), and single-scope privacy', async (t) => {
+  const { EventEmitter } = require('node:events');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'catcake-rich-test-'));
+  const workDir = path.join(tmpDir, 'convA-work');
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.writeFileSync(path.join(workDir, 'preview.png'), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+
+  const convs = new Map([
+    [
+      'convA',
+      {
+        id: 'convA',
+        title: '主会话 A',
+        updatedAt: 200,
+        memoryMode: 'write',
+        folderPath: workDir,
+        folderIsolated: true,
+        messages: [
+          {
+            id: 'm1',
+            role: 'user',
+            text: '检查表格和图片',
+            quotes: [{ text: '上游结论', role: 'assistant', messageId: 'm0' }],
+            references: [{ id: 'convB', title: '背景 B', messageCount: 2, preview: '摘要' }],
+            time: 100,
+          },
+          {
+            id: 'm2',
+            role: 'assistant',
+            thinking: '内部思考链仅在 all 模式对移动客户端可见',
+            thinkingMs: 900,
+            text: '| A | B |\n| --- | --- |\n| 1 | 2 |\n\n![img](preview.png)',
+            time: 150,
+          },
+        ],
+      },
+    ],
+    [
+      'convB',
+      {
+        id: 'convB',
+        title: '背景 B',
+        updatedAt: 100,
+        memoryMode: 'write',
+        messages: [{ id: 'b1', role: 'user', text: '仅 B 内消息', time: 50 }],
+      },
+    ],
+  ]);
+
+  let currentKey = 'convA';
+  let currentModel = {
+    model: {
+      name: 'qwen4-35B-A3B_basalt_mvfp4',
+      isLocalManaged: true,
+      phase: 'ready',
+    },
+    settings: {
+      providerId: 'qwen4-local',
+      modelId: 'qwen4-local',
+      reasoningEffort: 'high',
+      contextWindow: 131072,
+    },
+    providers: {
+      activeProviderId: 'qwen4-local',
+      activeModelId: 'qwen4-local',
+      providers: [
+        {
+          id: 'qwen4-local',
+          name: 'Local Basalt',
+          kind: 'local-basalt',
+          enabled: true,
+          models: [
+            {
+              id: 'qwen4-local',
+              displayName: 'qwen4-35B-A3B_basalt_mvfp4',
+              enabled: true,
+              thinking: true,
+              contextOptions: [32768, 131072],
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const listeners = new Set();
+  const emit = (ev) => {
+    for (const fn of listeners) fn(ev);
+  };
+
+  const metricsA = {
+    engineState: 'generating',
+    tps: 44.2,
+    avgTps: 40.1,
+    contextTokens: 2048,
+    contextWindow: 131072,
+    step: 1,
+  };
+
+  const fakeRunner = Object.assign(new EventEmitter(), {
+    contextWindow: 131072,
+    compactionRatio: 0.8,
+    get state() {
+      return this.snapshot();
+    },
+    snapshot() {
+      const c = convs.get(currentKey);
+      metricsA.contextWindow = currentModel.settings.contextWindow;
+      return {
+        archiveKey: currentKey,
+        title: c?.title || '新对话',
+        messages: c?.messages || [],
+        phase: 'streaming',
+        viewBusy: true,
+        memoryMode: c?.memoryMode || 'write',
+        metrics: { ...metricsA },
+        activeRuns: [{ archiveKey: currentKey, runId: 'run-tel', phase: 'streaming' }],
+        liveThinking: '实时思考中',
+      };
+    },
+    getRunForArchiveKey(k) {
+      if (k !== currentKey) return null;
+      const snap = this.snapshot();
+      return {
+        archiveKey: k,
+        runId: 'run-tel',
+        phase: 'streaming',
+        finished: false,
+        contextWindow: currentModel.settings.contextWindow,
+        currentStep: 1,
+        state: snap,
+      };
+    },
+    listConversations() {
+      return [...convs.values()].map((c) => ({
+        id: c.id,
+        title: c.title,
+        updatedAt: c.updatedAt,
+        messageCount: c.messages.length,
+      }));
+    },
+    async selectConversation(k) {
+      if (!convs.has(k)) throw new Error('not found');
+      currentKey = k;
+      fakeRunner.emit('state', this.snapshot());
+      return { archiveKey: k };
+    },
+    async newConversation() {
+      const id = `conv_${convs.size + 1}`;
+      convs.set(id, { id, title: '新对话', updatedAt: Date.now(), memoryMode: 'write', messages: [] });
+      currentKey = id;
+      fakeRunner.emit('state', this.snapshot());
+      return { archiveKey: id };
+    },
+    inspectConversationDelete(k) {
+      const c = convs.get(k);
+      if (!c) throw new Error('missing');
+      return {
+        archiveKey: k,
+        title: c.title,
+        messageCount: c.messages.length,
+        busyRunning: false,
+        folder: { isolated: Boolean(c.folderIsolated), exists: Boolean(c.folderPath), fileCount: 1, totalBytes: 8 },
+      };
+    },
+    async deleteConversation(k) {
+      convs.delete(k);
+      if (currentKey === k) currentKey = [...convs.keys()][0] || 'convB';
+      fakeRunner.emit('state', this.snapshot());
+      return { deleted: k };
+    },
+    resolveWorkspaceForArchiveKey(k) {
+      return convs.get(k)?.folderPath || workDir;
+    },
+    setMemoryMode(archiveKey, mode) {
+      const c = convs.get(archiveKey) || convs.get(currentKey);
+      if (c) c.memoryMode = mode;
+      const snap = this.snapshot();
+      fakeRunner.emit('state', snap);
+      return snap;
+    },
+    send() { return 'run-tel'; },
+    cancel() { return true; },
+    answerPendingQuestion() {},
+  });
+
+  const { bridge, getQrPayload } = createBridgeHarness(t, fakeRunner, {
+    getModelState: () => currentModel,
+    updateModelConfig: (patch) => {
+      currentModel = {
+        ...currentModel,
+        settings: { ...currentModel.settings, ...patch },
+      };
+      fakeRunner.emit('state', fakeRunner.snapshot());
+      return currentModel;
+    },
+    options: {
+      telemetryIntervalMs: 120,
+    },
+  });
+
+  t.after(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await bridge.startSharing({ accessScope: 'all' });
+  const qr = getQrPayload();
+  const base = qr.url;
+  const pairJson = await pairDevice(bridge, base, qr, 'RichPixel');
+  const headers = {
+    Authorization: `Bearer ${pairJson.token}`,
+    'Content-Type': 'application/json',
+  };
+
+  // Rich snapshot includes thinking, quotes, references, memoryMode, modelConfig & telemetry
+  const stRes = await fetch(`${base}/state`, { headers });
+  assert.equal(stRes.status, 200);
+  const stJson = await stRes.json();
+  assert.equal(stJson.accessScope, 'all');
+  assert.equal(stJson.memoryMode, 'write');
+  assert.equal(stJson.modelConfig.reasoningEffort, 'high');
+  assert.equal(stJson.telemetry.tps, 44.2);
+  assert.equal(stJson.messages[1].thinking.includes('内部思考链'), true);
+  assert.equal(stJson.messages[0].quotes[0].text, '上游结论');
+
+  // Verify periodic SSE telemetry event delivery using connectSse
+  const sse = connectSse(`${base}/events`, pairJson.token);
+  await sse.ready;
+  const telEvt = await sse.waitFor((e) => e.event === 'telemetry', 2000);
+  sse.close();
+  assert.equal(telEvt.event, 'telemetry');
+  assert.equal(telEvt.data.telemetry.tps, 44.2);
+
+  // Media fetch works for workspace file & blocks path traversal
+  const okMedia = await fetch(`${base}/media?archiveKey=convA&path=preview.png`, { headers });
+  assert.equal(okMedia.status, 200);
+  const badMedia = await fetch(`${base}/media?archiveKey=convA&path=../../etc/passwd`, { headers });
+  assert.equal(badMedia.status >= 400 && badMedia.status < 500, true);
+
+  // Memory mode + Model config + Delete endpoints
+  const memRes = await fetch(`${base}/memory-mode`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ archiveKey: 'convA', mode: 'read', operationId: 'op-mem-1' }),
+  });
+  assert.equal(memRes.status, 200);
+  assert.equal((await memRes.json()).snapshot.memoryMode, 'read');
+
+  const modRes = await fetch(`${base}/model-config`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ reasoningEffort: 'medium', contextWindow: 32768, operationId: 'op-mod-1' }),
+  });
+  assert.equal(modRes.status, 200);
+  assert.equal((await modRes.json()).snapshot.modelConfig.contextWindow, 32768);
+
+  const infoRes = await fetch(`${base}/conversations/delete-info?archiveKey=convA`, { headers });
+  assert.equal(infoRes.status, 200);
+  assert.equal((await infoRes.json()).archiveKey, 'convA');
+
+  const delRes = await fetch(`${base}/conversations/delete`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ archiveKey: 'convA', deleteWorkspace: false, operationId: 'op-del-1' }),
+  });
+  assert.equal(delRes.status, 200);
+
+  // Switching to single scope immediately hides non-shared data & blocks model/conversation endpoints
+  bridge.setAccessScope('single');
+  const singleStateRes = await fetch(`${base}/state`, { headers });
+  assert.equal(singleStateRes.status, 200);
+  const singleState = await singleStateRes.json();
+  assert.equal(singleState.accessScope, 'single');
+  assert.equal(singleState.conversations, undefined);
+  const blockedModel = await fetch(`${base}/model-config`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ reasoningEffort: 'low', operationId: 'op-mod-2' }),
+  });
+  assert.equal(blockedModel.status, 403);
 });

@@ -491,6 +491,7 @@ async function sendChatMessage({
   references = [],
   quotes = [],
   source = 'desktop',
+  accessScope = 'single',
   expectedArchiveKey = null,
   expectedMemoryMode = null,
   preflightCheck = null,
@@ -548,8 +549,18 @@ async function sendChatMessage({
   }
 
   if (source === 'mobile') {
-    // Mobile client only submits plain text and never reads/consumes desktop attachments or references.
-    const snapshot = await runner.send({ prompt, attachments: [], references: [], source: 'mobile' });
+    // Mobile client only submits plain text (plus explicit mobile quotes/references in full-access mode)
+    // and never reads/consumes desktop pendingAttachments.
+    const safeReferences = accessScope === 'all' && Array.isArray(references) ? references : [];
+    const safeQuotes = accessScope === 'all' && Array.isArray(quotes) ? quotes : [];
+    const snapshot = await runner.send({
+      prompt,
+      attachments: [],
+      references: safeReferences,
+      quotes: safeQuotes,
+      source: 'mobile',
+      accessScope,
+    });
     return chatState(snapshot);
   }
 
@@ -1160,7 +1171,30 @@ function initializeDesktop() {
     Object.assign(process.env, augmentToolPath(resolveProxyEnvironment(process.env)));
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
-      (_details, callback) => callback({ cancel: true }));
+      (details, callback) => {
+        const senderId = details.webContentsId;
+        if (
+          (chatWindow && !chatWindow.isDestroyed() && senderId === chatWindow.webContents.id)
+          || (toolsWindow && !toolsWindow.isDestroyed() && senderId === toolsWindow.webContents.id)
+        ) {
+          callback({ cancel: true });
+          return;
+        }
+        const allowedOrigin = require('./main.js').getAllowedSocialOrigin?.() || '';
+        if (allowedOrigin) {
+          try {
+            const target = new URL(details.url);
+            const allowedHost = new URL(allowedOrigin).hostname;
+            if ((target.protocol === 'https:' || target.protocol === 'wss:') && target.hostname === allowedHost) {
+              callback({ cancel: false });
+              return;
+            }
+          } catch {
+            // Invalid URL -> cancel
+          }
+        }
+        callback({ cancel: true });
+      });
     const workspaceDirectory = path.join(os.homedir(), 'qwen4-dsh-workspace');
     const dataDirectory = path.join(profileDirectory, 'dsh');
     const notifyConnectorsChanged = () => {
@@ -1258,6 +1292,38 @@ function initializeDesktop() {
       runner,
       sendAction: sendChatMessage,
       broadcastChatState,
+      getModelState: () => {
+        const cfg = providersStore?.readConfig();
+        const active = cfg ? getActiveSelection(cfg) : null;
+        const pub = cfg ? toPublicProvidersState(cfg) : runner.getPublicProvidersState();
+        return {
+          model: resolveEffectiveModelState(active),
+          providers: pub,
+          settings: {
+            providerId: active?.providerId ?? runner.providerId ?? 'qwen4-local',
+            modelId: active?.modelId ?? runner.modelId ?? 'qwen4-local',
+            reasoningEffort: active?.reasoningEffort ?? runner.reasoningEffort ?? 'high',
+            contextWindow: active?.contextWindow ?? runner.contextWindow ?? 131072,
+            compactionRatio: getCurrentCompactionRatio(),
+          },
+        };
+      },
+      updateModelConfig: (patch) => {
+        assertNotBusyForModelSwitch(patch?.providerId, patch?.modelId);
+        const saved = runner.setReasoningConfig(patch);
+        syncManagedModelService();
+        broadcastChatState();
+        notifyToolsRefresh();
+        return saved;
+      },
+      openWorkspaceFile: async ({ archiveKey, relativePath }) => {
+        const dir = runner.resolveWorkspaceForArchiveKey(archiveKey);
+        const file = dir ? resolveWorkspaceFile(dir, relativePath) : null;
+        if (!file) throw new Error('文件不存在或已移出当前对话工作区。');
+        const err = await shell.openPath(file.fullPath);
+        if (err) throw new Error(err);
+        return true;
+      },
       onStatusChange: (status) => {
         if (chatWindow && !chatWindow.isDestroyed()) {
           chatWindow.webContents.send('dsh:mobile-status', status);

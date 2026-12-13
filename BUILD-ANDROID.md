@@ -36,7 +36,8 @@ flowchart LR
 
 - `dsh-desktop.cjs`：在现有 Runner 初始化后接入移动桥。抽取 `dsh:send` 里已有的卸载等待、退出检查、模型就绪与并发约束，桌面与手机共用。手机只提交文本，不能读取或消费桌面 `pendingAttachments`、引用、输入草稿。异步等待后、调用 Runner 前重新检查授权、当前会话和任务。
 - 新增 `mobile-bridge.cjs`：负责回环 HTTP、配对授权、白名单数据投影、命令去重和 SSE。优先复用 `runner.snapshot()`、`getRunForArchiveKey()`、`send()`、`cancel(archiveKey)`、`answerPendingQuestion()` 与 `state`、`live-answer` 事件，不改变 Runner 的执行语义。不要代理通用 Electron IPC 或复用内部 追问桥 的密钥和路由。
-- `dsh-chat-preload.cjs`、`dsh-chat.html`、`dsh-chat.js`、`dsh-chat.css`：增加「设置 → 连接手机」。显示共享会话、配对二维码、设备确认、连接状态、暂停原因和撤销按钮。仅本地授权窗口能管理共享。最小化到托盘继续服务；停止共享、退出和初始化失败时清理监听、订阅及本功能创建的代理。
+- `dsh-chat-preload.cjs`、`dsh-chat.html`、`dsh-chat.js`、`dsh-chat.css`：将模型连接状态卡、`会话记忆（读写/只读/禁用/管理）`、模型与推理长度选择、以及「连接手机…」按钮统一收口到右上角「设置」面板中，避免遮挡左侧历史对话目录；弹窗显示共享会话、配对二维码、设备确认、授权范围切换（默认 `all`：全部会话/可切换与新建，保留 `single` 单会话严格隔离模式）、连接状态、暂停原因和撤销按钮。仅本地授权窗口能管理共享。最小化到托盘继续服务；停止共享、退出和初始化失败时清理监听、订阅及本功能创建的代理。
+- `main.js`、`renderer/index.html`、`renderer/login.html`、`renderer/social.html`、`renderer/tutorial.html`、`renderer/supabase-client.js`、`renderer/vendor/supabase.js`：恢复桌面猫猫糕右键社交入口（「登录 / 服务器」、「联机（好友 / 群组）」、「联机教程」），本地内置 `@supabase/supabase-js` UMD 包（零外部 CDN 依赖），采用仅对用户配置 `supabaseUrl` 放行的域名白名单机制，并保留 `chatWindow` 与 `toolsWindow` 100% 禁外网策略；完整零代码开服指南见 [SOCIAL-GUIDE.md](SOCIAL-GUIDE.md)。
 
 ### Android
 
@@ -55,10 +56,13 @@ flowchart LR
 - `POST /v1/messages`：`{archiveKey, operationId, prompt}`，仅接收去首尾空白后 1–32000 字符的文本。通过桌面共用逻辑进入原 Runner。返回接受回执，不把接受当完成。禁止客户端传 shell、任意本地路径、模型参数、附件 ID 或通用工具 RPC。
 - `POST /v1/answers`：`{archiveKey, runId, requestId, operationId, answers, skipped}`，`answers` 中每项为 `{id, selected, custom?}`，复用现有单选、多选、自定义回答及显式跳过语义。验证当前问题、选项与请求 ID；已在电脑回答则拒绝旧提交并刷新。
 - `POST /v1/cancel`：`{archiveKey, runId, operationId}`。仅匹配当前未结束的任务才执行 `runner.cancel(archiveKey)`，不能回退到默认活动任务或 `cancelAll()`。提示已完成的文件或网络操作不会回滚。
-- **可选完全访问扩展（`accessScope: "single" | "all"`，默认 `"single"`）**：在桌面「设置 → 连接手机…」中用户可主动切换为「全部会话（可切换与新建）」（支持实时切换）。仅当明确启用 `all` 时：
-  - `GET /v1/state`、SSE `snapshot` 与 `POST /v1/pair` 返回 `accessScope: "all"`、`title` 及脱敏 `conversations` 列表（仅含 `id`/`title`/`messageCount`/`updatedAt`/`active`/`running`/`waitingQuestion`，不含 `sessionId`、文件路径或工具入参）；`single` 模式下完全不返回 `conversations` 且桌面切至其他会话立即触发 `paused`。
-  - 新增 `GET /v1/conversations`、`POST /v1/conversations/new`（`{operationId}`，复用 `runner.newConversation()`）及 `POST /v1/conversations/select`（`{archiveKey, operationId}`，复用 `runner.selectConversation()`）；在 `single` 模式下调用上述接口一律返回 `403 SCOPE_FORBIDDEN`。
-  - `all` 模式下 `/v1/messages`、`/v1/answers`、`/v1/cancel` 仍按请求携带的 `archiveKey` 严格核对存在性与并发状态，手机端依然不消费桌面 `pendingAttachments`，敏感工具审批仍保留在电脑端。
+- **可选完全访问扩展与富交互实时同步（`accessScope: "all" | "single"`，默认 `"all"`）**：在桌面「设置 → 连接手机…」中可自由切换「全部会话（可切换与新建）」或「仅当前会话（单会话隐私隔离）」（支持实时切换）。
+  - **严格 `single` 模式隔离（A02–A09）**：完全不返回 `conversations`、`backgroundRuns`、`modelConfig`、`thinking`、引用/工作区媒体路径，桌面切至其他会话立即触发 `paused`；调用会话目录、删除、模型设置或 `/v1/media` 一律返回 `403 SCOPE_FORBIDDEN`。
+  - **开启 `all` 模式时**：
+    - `GET /v1/state`、SSE `snapshot` 与 `POST /v1/pair` 返回 `accessScope: "all"`、`title`、`memoryMode`、`modelConfig`、`telemetry`、`backgroundRuns` 及脱敏 `conversations` 目录（仅含 `id`/`title`/`messageCount`/`updatedAt`/`active`/`running`/`waitingQuestion`），富消息在白名单边界内携带 `thinking`/`thinkingMs`、`quotes`、`references`、`attachments` 与 workspace `media`。
+    - `GET /v1/events` 在任务运行期间以 `0.5s`（`500ms`）心跳节拍推送 `telemetry` 事件（实时 `tps`、`avgTps`、`prefillTps`、`engineState`、`contextTokens`、`contextWindow`、`liveThinking`），移动端不阻塞历史滚动并对齐渲染 `RemoteMarkdownView`（标题、代码块语法高亮与复制、GFM 表格、`[!NOTE]`/`[!TIP]`/`[!WARNING]`/`[!CAUTION]` 提示框、任务列表、KaTeX 公式样式文本）、`RemoteThinkingCard` 实时计时折叠卡片、聚合工具执行时间线及认证后的工作区图片/视频预览（`GET /v1/media` + `POST /v1/media/open-desktop`，严格防路径穿越）。
+    - 新增会话管理与模型设置端点：`GET /v1/conversations`、`POST /v1/conversations/new`、`POST /v1/conversations/select`、`GET /v1/conversations/delete-info`、`POST /v1/conversations/delete`（含隔离工作区文件夹同步删除选项）、`POST /v1/memory-mode`（`write`/`read`/`off` 与桌面双向同步）、`POST /v1/model-config`（切换模型、思考强度、上下文长度）；手机端模型与更新控制统一收口在右上角「⚙ 设置」底部面板中。
+    - `all` 模式下 `/v1/messages`（含手机引用消息 `quotes` 与引用历史对话 `references`）、`/v1/answers`、`/v1/cancel` 仍按请求携带的 `archiveKey` 严格核对存在性与并发状态，手机端依然不消费桌面 `pendingAttachments`，敏感工具审批仍保留在电脑端。
 - **Tailscale 私网一键更新（`GET /v1/app-update` & `GET /v1/app-update/apk`）**：
   - 需携带有效 `Authorization: Bearer <设备凭证>`（即使 `single` 模式下共享处于 `paused` 也允许已授权设备获取自身升级包，不暴露桌面本地路径 `filePath`）。
   - 桌面端自动探测 `catcake/mobile/build/app/outputs/flutter-apk/` 下最新的 `app-release.apk`（优先）或 `app-debug.apk`，按 `{filePath, sizeBytes, mtimeMs}` 缓存计算 `SHA-256`、`versionName`、`versionCode`，并在「连接手机」弹窗「安装包分发」行显示就绪状态；停止共享或撤销设备时立即销毁进行中的下载流。
@@ -119,8 +123,8 @@ Pop-Location
 ```powershell
 Push-Location .\catcake\mobile
 flutter pub get
-flutter analyze --no-fatal-infos lib/main.dart lib/remote lib/pages/main_scaffold.dart test/remote
-flutter test
+flutter analyze --no-fatal-infos lib/main.dart lib/api.dart lib/pages/main_scaffold.dart lib/pages/login_page.dart lib/pages/server_page.dart lib/pages/tutorial_page.dart lib/remote test/remote
+flutter test --timeout=20s
 flutter clean
 flutter pub get
 flutter build apk --release

@@ -1,8 +1,63 @@
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-/// Supabase 操作封装
+/// Supabase 操作封装（支持运行中动态切换服务器，无需重启 App）
 class Api {
-  static SupabaseClient get sb => Supabase.instance.client;
+  static SupabaseClient? _customClient;
+  static String _activeUrl = '';
+  static String _activeKey = '';
+
+  /// 服务器配置变更版本号（ServerPage 保存后递增，MainScaffold / LoginPage 监听热切换）
+  static final ValueNotifier<int> serverVersion = ValueNotifier<int>(0);
+
+  static bool get _globalReady {
+    try {
+      Supabase.instance.client;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static bool get isReady => _customClient != null || _globalReady;
+
+  static SupabaseClient get sb => _customClient ?? Supabase.instance.client;
+
+  static Future<void> configureServer({
+    required String url,
+    required String key,
+  }) async {
+    final cleanUrl = url.trim().replaceFirst(RegExp(r'/+$'), '');
+    final cleanKey = key.trim();
+    if (cleanUrl.isEmpty || cleanKey.isEmpty) {
+      await _customClient?.dispose();
+      _customClient = null;
+      _activeUrl = '';
+      _activeKey = '';
+      serverVersion.value += 1;
+      return;
+    }
+    if (_activeUrl == cleanUrl && _activeKey == cleanKey && isReady) {
+      return;
+    }
+
+    if (!_globalReady) {
+      try {
+        await Supabase.initialize(url: cleanUrl, publishableKey: cleanKey);
+        await _customClient?.dispose();
+        _customClient = null;
+      } catch (_) {
+        await _customClient?.dispose();
+        _customClient = SupabaseClient(cleanUrl, cleanKey);
+      }
+    } else {
+      await _customClient?.dispose();
+      _customClient = SupabaseClient(cleanUrl, cleanKey);
+    }
+    _activeUrl = cleanUrl;
+    _activeKey = cleanKey;
+    serverVersion.value += 1;
+  }
 
   static String get myId => sb.auth.currentUser!.id;
 

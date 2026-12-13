@@ -425,7 +425,19 @@ function getAppearance() {
   return buildAppearance();
 }
 
-module.exports = { isMinimizedToTray, minimizeToTray, restorePetOnLaunch, setEdgePetPhase, notifyTaskCompleted, getAppearance, getAppIcon, getMaxSearchQueries, setMaxSearchQueries, getMaxLocalConcurrency, setMaxLocalConcurrency, getModelIdleUnloadMinutes, setModelIdleUnloadMinutes, getCompactionRatio, setCompactionRatio, getReasoningConfig, setReasoningConfig };
+function getAllowedSocialOrigin() {
+  const raw = String(readConfig().supabaseUrl || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+module.exports = { isMinimizedToTray, minimizeToTray, restorePetOnLaunch, setEdgePetPhase, notifyTaskCompleted, getAppearance, getAppIcon, getMaxSearchQueries, setMaxSearchQueries, getMaxLocalConcurrency, setMaxLocalConcurrency, getModelIdleUnloadMinutes, setModelIdleUnloadMinutes, getCompactionRatio, setCompactionRatio, getReasoningConfig, setReasoningConfig, getAllowedSocialOrigin };
 
 // 猫猫糕右键菜单 / 状态栏托盘菜单（内容一致）
 const SIZE_OPTIONS = [
@@ -521,6 +533,10 @@ function buildPetMenu() {
     { label: '设置', click: openSettings },
     // 视角操作的可见提示（隐藏手势，菜单里放一行说明；3D 才有效所以置灰不可点）
     { label: '双击聊天 · Shift+双击复位视角', enabled: false },
+    { type: 'separator' },
+    { label: '登录 / 服务器', click: openLogin },
+    { label: '联机（好友 / 群组）', click: openSend },
+    { label: '联机教程', click: openTutorial },
     { type: 'separator' },
     { label: '关于作者', click: openAbout },
     quitItem,

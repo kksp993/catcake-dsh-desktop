@@ -427,22 +427,161 @@ void main() {
     await ctrl.initialize();
     await tester.pumpAndSettle();
 
-    expect(find.text('一键更新'), findsOneWidget);
-    expect(find.textContaining('发现电脑端新安装包'), findsOneWidget);
+    // Update trigger lives cleanly inside top-right Settings sheet (does not obscure chat/history)
+    expect(find.byTooltip('设置'), findsOneWidget);
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
 
-    await tester.tap(find.text('一键更新'));
+    expect(find.text('电脑与模型设置'), findsOneWidget);
+    expect(find.text('内网一键更新（Tailscale）'), findsOneWidget);
+    expect(find.textContaining('app-release.apk'), findsOneWidget);
+
+    final updateBtn = find.text('一键更新（自动传输并重启）');
+    await tester.ensureVisible(updateBtn);
+    await tester.tap(updateBtn);
     await tester.pumpAndSettle();
 
     expect(transport.downloadAppUpdateCount, 1);
     expect(installer.installCalls, 1);
-    expect(find.textContaining('自动重启应用'), findsOneWidget);
-
-    // Open update bottom sheet and verify details
-    await tester.tap(find.byTooltip('一键更新'));
-    await tester.pumpAndSettle();
-    expect(find.text('内网一键更新（Tailscale）'), findsOneWidget);
-    expect(find.textContaining('app-release.apk'), findsOneWidget);
     expect(find.text('使用系统安装器打开（兼容模式）'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    ctrl.dispose();
+  });
+
+  testWidgets('Rich Markdown AST, Thinking card, 0.5s Telemetry strip, and Conversation delete UI',
+      (WidgetTester tester) async {
+    final transport = FakeRemoteTransport();
+    final store = InMemoryRemoteCredentialStore();
+    const creds = RemoteCredentials(
+      baseUrl: 'https://pc.tail.ts.net:8443/v1',
+      token: 'tok-ui',
+      deviceId: 'dev-ui',
+      archiveKey: 'conv_rich',
+      deviceName: 'Pixel',
+      accessScope: RemoteAccessScope.all,
+    );
+    await store.save(creds);
+
+    const convList = [
+      RemoteConversationSummary(id: 'conv_rich', title: '富文本联调', updatedAt: 200, messageCount: 2),
+      RemoteConversationSummary(id: 'conv_old', title: '旧对话档案', updatedAt: 100, messageCount: 1),
+    ];
+    transport.onFetchConversations = () async => convList;
+    transport.onFetchState = (_) => const RemoteSnapshot(
+      archiveKey: 'conv_rich',
+      accessScope: RemoteAccessScope.all,
+      title: '富文本联调',
+      revision: 3,
+      phase: 'streaming',
+      runId: 'run-rich',
+      memoryMode: 'write',
+      telemetry: RemoteTelemetry(
+        engineState: 'generating',
+        tps: 38.4,
+        avgTps: 36.2,
+        contextTokens: 32768,
+        contextWindow: 131072,
+        step: 1,
+      ),
+      modelConfig: RemoteModelConfig(
+        name: 'qwen4-35B-A3B_basalt_mvfp4',
+        locality: 'local',
+        phase: 'ready',
+        providerId: 'qwen4-local',
+        modelId: 'qwen4-local',
+        reasoningEffort: 'high',
+        contextWindow: 131072,
+        availableModels: [
+          RemoteModelOption(
+            providerId: 'qwen4-local',
+            modelId: 'qwen4-local',
+            displayName: 'qwen4-35B-A3B_basalt_mvfp4',
+          ),
+        ],
+      ),
+      conversations: convList,
+      messages: [
+        RemoteMessage(
+          id: 'u1',
+          role: 'user',
+          text: '请展示代码、表格与公式',
+          time: 1000,
+        ),
+        RemoteMessage(
+          id: 'a1',
+          role: 'assistant',
+          thinking: '先梳理核心步骤',
+          thinkingMs: 1400,
+          text: '''
+# 核心结论
+
+> [!NOTE]
+> 请以实测数据为准
+
+| 模块 | 状态 |
+| :--- | :--- |
+| DSH Bridge | 正常 |
+
+```dart
+print("hello");
+```
+
+公式 \$E=mc^2\$。
+''',
+          time: 2000,
+        ),
+      ],
+    );
+
+    final ctrl = RemoteController(transport: transport, credentialStore: store);
+    await ctrl.initialize();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RemoteComputerTab(controller: ctrl),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Telemetry strip renders 0.5s speed & context window
+    expect(find.textContaining('38.4 tok/s'), findsOneWidget);
+    expect(find.text('上下文 32.8K / 131K'), findsOneWidget);
+    expect(find.text('25%'), findsOneWidget);
+
+    // Rich Markdown & Thinking card rendered cleanly
+    expect(find.text('核心结论'), findsOneWidget);
+    expect(find.text('请以实测数据为准'), findsOneWidget);
+    expect(find.text('DSH Bridge'), findsOneWidget);
+    expect(find.text('hello'), findsNothing); // Code block uses line text 'print("hello");'
+    expect(find.text('print("hello");'), findsOneWidget);
+    expect(find.textContaining('已深度思考 · 1.4s'), findsOneWidget);
+    await tester.tap(find.textContaining('已深度思考 · 1.4s'));
+    await tester.pumpAndSettle();
+    expect(find.text('先梳理核心步骤'), findsOneWidget);
+
+    // Open top-right Settings and verify model & memory sections exist
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('会话记忆（当前会话）'), findsOneWidget);
+    expect(find.text('读写'), findsOneWidget);
+    Navigator.of(tester.element(find.text('电脑与模型设置'))).pop();
+    await tester.pumpAndSettle();
+
+    // Open conversation directory & trigger delete confirmation dialog
+    await tester.tap(find.byTooltip('全部会话'));
+    await tester.pumpAndSettle();
+    expect(find.text('旧对话档案'), findsOneWidget);
+    await tester.tap(find.byTooltip('删除对话').last);
+    await tester.pumpAndSettle();
+    expect(transport.inspectDeleteCount, 1);
+    expect(find.text('确认删除历史对话'), findsOneWidget);
+    await tester.tap(find.text('确认删除'));
+    await tester.pumpAndSettle();
+    expect(transport.deleteCount, 1);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

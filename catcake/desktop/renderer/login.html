@@ -33,8 +33,12 @@
 
   <label>Supabase 项目 URL（如 https://xxxx.supabase.co）</label>
   <input id="url" placeholder="https://你的项目.supabase.co" />
-  <label>Supabase anon public key</label>
-  <input id="key" placeholder="eyJhbGciOi..." />
+  <label>Supabase Publishable key / anon key（sb_publishable_... 或 eyJ...）</label>
+  <input id="key" placeholder="sb_publishable_... 或 eyJhbGciOi..." />
+  <div class="row" style="margin-top:8px;">
+    <button id="pasteInviteBtn" class="secondary" style="margin-top:0;">📥 一键粘贴邀请口令</button>
+    <button id="copyInviteBtn" class="secondary" style="margin-top:0;">📋 复制邀请口令发给朋友</button>
+  </div>
 
   <label>邮箱</label>
   <input id="email" type="email" placeholder="you@example.com" />
@@ -51,10 +55,25 @@
 
   <div id="status"></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="vendor/supabase.js"></script>
   <script>
     const $ = (id) => document.getElementById(id);
     const status = (msg) => { $('status').textContent = msg; };
+
+    function parseInviteText(raw) {
+      const text = String(raw || '').trim();
+      if (!text) return null;
+      try {
+        const obj = JSON.parse(text);
+        if (obj && typeof obj.url === 'string' && typeof obj.key === 'string') {
+          return { url: obj.url.trim(), key: obj.key.trim() };
+        }
+      } catch {}
+      const urlM = text.match(/https:\/\/[a-zA-Z0-9.-]+\.supabase\.co/);
+      const keyM = text.match(/\b(?:sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/);
+      if (urlM && keyM) return { url: urlM[0], key: keyM[0] };
+      return null;
+    }
 
     // 原始错误翻译成中文提示
     function friendly(e) {
@@ -96,6 +115,39 @@
     $('saveBtn').onclick = async () => {
       await saveCfg();
       status('✅ 已保存服务器配置');
+    };
+
+    $('pasteInviteBtn').onclick = async () => {
+      try {
+        const clip = await navigator.clipboard.readText();
+        const parsed = parseInviteText(clip);
+        if (!parsed) {
+          status('⚠️ 剪贴板里没有识别到有效邀请口令（需含 Supabase URL 和 Key）');
+          return;
+        }
+        $('url').value = parsed.url;
+        $('key').value = parsed.key;
+        await saveCfg();
+        status('✅ 已解析并保存服务器配置，可直接填写邮箱密码注册/登录');
+      } catch (e) {
+        status('❌ 无法读取剪贴板，请手动粘贴 URL 和 Key');
+      }
+    };
+
+    $('copyInviteBtn').onclick = async () => {
+      const url = $('url').value.trim();
+      const key = $('key').value.trim();
+      if (!url || !key) {
+        status('⚠️ 请先填入 Project URL 和 Publishable/anon key');
+        return;
+      }
+      const invite = JSON.stringify({ app: 'catcake-social-v1', url, key });
+      try {
+        await navigator.clipboard.writeText(invite);
+        status('✅ 已复制联机邀请口令！发给朋友在手机或电脑点「一键粘贴」即可加入');
+      } catch {
+        status('❌ 复制失败，请手动把 URL 和 Key 发给朋友');
+      }
     };
 
     $('loginBtn').onclick = async () => {
