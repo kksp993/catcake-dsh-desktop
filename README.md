@@ -15,7 +15,9 @@
 
 **CatCake DSH 是一款把 AI 任务进度带到桌面上的助手。** 双击猫猫糕，把一份表格交给它，收起聊天窗口，继续写自己的报告。任务完成时，贴边的猫猫糕会探出来提醒你。回到对话，可以查看工具做了什么，打开工作目录核对生成的文件，或接着提问。
 
-本项目在 [桌宠猫猫糕](https://github.com/jinghangyan/StarRail_CatCakesDesktopPet) 基础上二次开发，使用 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 执行任务。它不是原版桌宠的官方更新，也不是游戏自动化工具。**DSH 是智能体运行框架，模型由你选择**，使用它不代表必须购买某一家模型服务。
+**特别感谢 [@渊源远愿](https://space.bilibili.com/291097096) 创作并分享[《桌宠猫猫糕》](https://github.com/jinghangyan/StarRail_CatCakesDesktopPet)，让猫猫糕从《崩坏：星穹铁道》来到了我们的桌面。**
+
+CatCake DSH 在原作基础上二次开发，使用 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 执行任务。它不是原版桌宠的官方更新，也不是游戏自动化工具。**DSH 是智能体运行框架，模型由你选择**，使用它不代表必须购买某一家模型服务。
 
 ## ✨ 从一句话到一份能检查的结果
 
