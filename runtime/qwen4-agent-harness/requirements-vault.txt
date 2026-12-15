@@ -1,0 +1,2 @@
+# Install with requirements-work.txt in .venv-work for the desktop media broker.
+cryptography==51.0.1

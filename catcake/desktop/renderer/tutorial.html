@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body {
+      font: 14px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      margin: 0; padding: 20px 24px;
+      background: #fafafa; color: #333;
+    }
+    h2 { font-size: 17px; margin: 0 0 12px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .tab {
+      flex: 1; text-align: center;
+      padding: 10px 0; border-radius: 10px;
+      background: #eee; cursor: pointer;
+      font-size: 14px; font-weight: 600;
+      border: 2px solid transparent;
+    }
+    .tab.active { background: #ffeef3; border-color: #ff8fa3; color: #e0507a; }
+    ol { padding-left: 20px; margin: 0 0 12px; }
+    li { margin: 8px 0; }
+    .step-title { font-weight: 600; }
+    .note {
+      background: #fff8e6; border-radius: 8px;
+      padding: 8px 12px; font-size: 12px; color: #8a6d1a;
+      margin: 10px 0;
+    }
+    a.link {
+      color: #ff5c8a; cursor: pointer; text-decoration: none;
+      border-bottom: 1px dashed #ff5c8a;
+    }
+    pre {
+      background: #2b2b3a; color: #d8e0ea;
+      font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace;
+      padding: 12px; border-radius: 10px;
+      overflow: auto; max-height: 200px;
+      white-space: pre-wrap; word-break: break-all;
+    }
+    button {
+      border: none; border-radius: 8px; cursor: pointer;
+      padding: 7px 14px; font-size: 13px;
+      background: #ff8fa3; color: #fff;
+    }
+    #copyTip { font-size: 12px; color: #4caf50; margin-left: 8px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h2>📡 联机教程</h2>
+
+  <div class="tabs">
+    <div class="tab active" id="tabJoin" onclick="show('join')">😸 我加入朋友的服务器</div>
+    <div class="tab" id="tabBuild" onclick="show('build')">🛠 我要自己建服务器</div>
+  </div>
+
+  <!-- 成员：加入别人的服务器 -->
+  <div id="pageJoin">
+    <ol>
+      <li>
+        <span class="step-title">找服主要「联机邀请口令」（无需任何代码）</span><br />
+        让建好服务器的朋友在他的「登录 / 服务器」页点 <b>复制邀请口令发给朋友</b>，把这一段口令发给你；或者找他要 <b>Project URL</b>（<code>https://xxxx.supabase.co</code>）和 <b>Publishable key</b>（<code>sb_publishable_...</code>）。
+      </li>
+      <li>
+        <span class="step-title">填进你的猫猫糕</span><br />
+        电脑端：右键桌面猫猫糕 → <b>登录 / 服务器</b> → 点 <b>一键粘贴邀请口令</b>；<br />
+        手机端：进入 <b>好友/群组</b> 页 → 点底部 <b>使用自己的服务器</b> → 点 <b>一键粘贴邀请口令</b> 保存。
+      </li>
+      <li>
+        <span class="step-title">注册账号并互加好友</span><br />
+        填自己的邮箱和密码（至少 6 位）点 <b>注册</b> 并登录；进入 <b>联机（好友 / 群组）</b>，把右上角显示的 <b>用户名</b> 告诉朋友，互相添加好友后就能跨电脑/手机互戳、闪烁流光、弹气泡和群聊！
+      </li>
+    </ol>
+    <div class="note">
+      💡 朋友不需要注册 Supabase、不需要写任何代码，粘贴口令 → 注册猫猫糕账号即可开玩。电脑端和手机端用同一个邮箱密码登录即可同步好友列表。
+    </div>
+  </div>
+
+  <!-- 服主：自己建服务器 -->
+  <div id="pageBuild" class="hidden">
+    <ol>
+      <li>
+        <span class="step-title">注册并创建项目</span><br />
+        打开 <a class="link" data-url="https://supabase.com">supabase.com</a>，注册账号 → New Project，
+        区域建议选 Singapore 或 Tokyo（延迟低），免费套餐即可。
+      </li>
+      <li>
+        <span class="step-title">执行建表脚本（仅这一次）</span><br />
+        项目里点左侧 <b>SQL Editor</b> → <b>New query</b>，把下方脚本<b>全部</b>粘贴进去 → <b>Run</b>。
+        <div style="margin: 6px 0;">
+          <button id="copyBtn">📋 复制建表脚本</button><span id="copyTip"></span>
+        </div>
+        <pre id="schema">加载中…</pre>
+      </li>
+      <li>
+        <span class="step-title">获取项目地址与客户端公钥</span><br />
+        打开项目主页，项目名下方的 <b>Copy</b> 按钮（或顶部 <b>Connect</b> 按钮）点开，
+        里面就有 <b>Project URL</b>（https://xxxx.supabase.co）和 <b>Publishable key</b>（sb_publishable_ 开头）。
+      </li>
+      <li>
+        <span class="step-title">检查邮箱验证</span><br />
+        在 <b>Authentication → Sign In / Providers</b> 保持 <b>Confirm email</b> 开启，
+        注册后按邮件提示确认。
+      </li>
+      <li>
+        <span class="step-title">登录并分享邀请口令</span><br />
+        右键猫猫糕 → <b>登录 / 服务器</b> 填入 URL 和 key 注册；
+        再把这两个值发给朋友，让他们走左边的「加入服务器」流程。
+      </li>
+    </ol>
+    <div class="note">
+      💡 只分享项目 URL 和 Publishable key，切勿发送管理员密钥或密码。请先检查数据库权限和行级安全策略（RLS）。
+    </div>
+  </div>
+
+  <script>
+    function show(which) {
+      document.getElementById('pageJoin').className = which === 'join' ? '' : 'hidden';
+      document.getElementById('pageBuild').className = which === 'build' ? '' : 'hidden';
+      document.getElementById('tabJoin').className = 'tab' + (which === 'join' ? ' active' : '');
+      document.getElementById('tabBuild').className = 'tab' + (which === 'build' ? ' active' : '');
+    }
+
+    document.querySelectorAll('a.link').forEach((el) => {
+      el.onclick = () => window.api.openExternal(el.dataset.url);
+    });
+
+    let schemaText = '';
+    // file:// 下 fetch 本地文件会被拦截，改走主进程 IPC 读盘
+    window.api.getSchema().then((t) => {
+      schemaText = t;
+      document.getElementById('schema').textContent = t;
+    }).catch(() => {
+      document.getElementById('schema').textContent = '（脚本加载失败）';
+    });
+
+    document.getElementById('copyBtn').onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(schemaText);
+        const tip = document.getElementById('copyTip');
+        tip.textContent = '已复制 ✓ 去 Supabase SQL Editor 粘贴执行';
+        setTimeout(() => { tip.textContent = ''; }, 2500);
+      } catch {
+        document.getElementById('copyTip').textContent = '复制失败，请手动全选复制';
+      }
+    };
+  </script>
+</body>
+</html>

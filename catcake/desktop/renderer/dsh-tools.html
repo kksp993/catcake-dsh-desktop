@@ -1,0 +1,576 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>专家 · 技能 · 连接器 · CatCake DSH</title>
+  <link rel="stylesheet" href="dsh-tools.css">
+  <link rel="stylesheet" href="dsh-connectors.css">
+  <script defer src="theme.js"></script>
+  <script defer src="dsh-qq-middleware.js"></script>
+  <script defer src="dsh-connectors.js"></script>
+  <script defer src="dsh-tools.js"></script>
+</head>
+<body>
+  <div class="shell wbShell">
+    <header class="pageHead wbHeader">
+      <div class="wbNavBar">
+        <div class="wbBrand">
+          <img class="brandEmblem" src="assets/tray-cake-default.png" alt="猫猫糕">
+          <nav class="wbTabs" role="tablist" aria-label="CatCake DSH 能力中心">
+            <button id="tab-experts" type="button" class="wbTab" role="tab" aria-selected="false" aria-controls="panel-experts" data-tab="experts" tabindex="-1">
+              <span class="wbTabIcon" aria-hidden="true">◎</span>
+              <span>专家</span>
+            </button>
+            <button id="tab-skills" type="button" class="wbTab" role="tab" aria-selected="false" aria-controls="panel-skills" data-tab="skills" tabindex="-1">
+              <span class="wbTabIcon" aria-hidden="true">✦</span>
+              <span>技能</span>
+            </button>
+            <button id="tab-connectors" type="button" class="wbTab" role="tab" aria-selected="true" aria-controls="panel-connectors" data-tab="connectors" data-active="true">
+              <span class="wbTabIcon" aria-hidden="true">⊶</span>
+              <span>连接器</span>
+            </button>
+            <button id="tab-settings" type="button" class="wbTab" role="tab" aria-selected="false" aria-controls="panel-settings" data-tab="settings" tabindex="-1">
+              <span class="wbTabIcon" aria-hidden="true">⚙</span>
+              <span>模型与设置</span>
+            </button>
+          </nav>
+        </div>
+
+        <div class="wbHeaderRight">
+          <div id="headerActions-connectors" class="wbHeaderActions">
+            <label class="searchBox wbSearchBox">
+              <span class="searchIcon" aria-hidden="true">⌕</span>
+              <input id="connectorSearch" type="search" aria-label="搜索连接器" placeholder="搜索连接器">
+            </label>
+            <button id="batchVerifyBtn" type="button" class="btn btn-secondary">批量实测</button>
+            <button id="openCustomConnectorBtn" type="button" class="btn wbBtnDark">✎ 自定义连接器</button>
+          </div>
+
+          <div id="headerActions-skills" class="wbHeaderActions" hidden>
+            <label class="searchBox wbSearchBox">
+              <span class="searchIcon" aria-hidden="true">⌕</span>
+              <input id="skillSearch" type="search" aria-label="搜索技能" placeholder="搜索技能">
+            </label>
+            <button id="skillEnabledFilterBtn" type="button" class="btn btn-secondary" aria-pressed="false">已启用</button>
+            <button id="addSkill" type="button" class="btn wbBtnDark">+ 添加技能</button>
+          </div>
+
+          <div id="headerActions-experts" class="wbHeaderActions" hidden>
+            <span id="spModeBadge" class="pill pill-muted">默认模板</span>
+            <button id="spResetBtn" type="button" class="btn btn-danger-soft">恢复默认人设</button>
+          </div>
+
+          <div id="headerActions-settings" class="wbHeaderActions" hidden>
+            <span id="summaryPill" class="pill pill-muted">加载中…</span>
+            <span id="overridePill" class="pill pill-accent" hidden>已自定义 0 项</span>
+            <button id="refreshBtn" type="button" class="btn btn-secondary">刷新清单</button>
+            <button id="resetBtn" type="button" class="btn btn-danger-soft" hidden disabled>重置工具配置</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="content wbContent">
+      <div id="errorBanner" class="errorBanner" role="alert" hidden></div>
+
+      <!-- 1. 连接器 -->
+      <section id="panel-connectors" class="panel" role="tabpanel" aria-labelledby="tab-connectors">
+        <div class="wbSubToolbar">
+          <div id="connectorCategoryBar" class="wbCatBar" role="group" aria-label="连接器分类"></div>
+          <div class="wbActionRow">
+            <span id="connectorSummaryText" class="wbSummaryMeta">正在检测连接器状态…</span>
+            <button id="connectBrowserBtn" type="button" class="btn btn-secondary" disabled>连接浏览器</button>
+          </div>
+        </div>
+        <div id="connectorGrid" class="wbGrid" aria-live="polite">正在加载连接器…</div>
+        <p id="connectorEmpty" class="wbEmptyState" hidden>没有匹配的连接器，请更换关键词或切换分类。</p>
+      </section>
+
+      <!-- 2. 技能 -->
+      <section id="panel-skills" class="panel" role="tabpanel" aria-labelledby="tab-skills" hidden>
+        <div id="skillLoadersNotice" class="wbNoticeRow" hidden></div>
+
+        <section class="wbSectionBlock">
+          <div class="wbSectionHead">
+            <h2>精选技能</h2>
+            <button id="shuffleFeaturedSkillsBtn" type="button" class="wbGhostAction">↻ 换一批</button>
+          </div>
+          <div id="featuredSkillsGrid" class="wbGrid"></div>
+        </section>
+
+        <section class="wbSectionBlock">
+          <div class="wbSectionHead">
+            <h2>全部技能</h2>
+            <span id="skillsCountText" class="wbSummaryMeta"></span>
+          </div>
+          <div id="skillCategoryBar" class="wbCatBar" role="group" aria-label="技能分类"></div>
+          <div id="connectorSkills" class="wbGrid">正在加载技能…</div>
+          <p id="skillEmpty" class="wbEmptyState" hidden>没有匹配的技能，请更换关键词或分类。</p>
+        </section>
+      </section>
+
+      <!-- 3. 专家 -->
+      <section id="panel-experts" class="panel" role="tabpanel" aria-labelledby="tab-experts" hidden>
+        <section class="wbSectionBlock">
+          <div class="wbSectionHead">
+            <div>
+              <h2>专家模式预设</h2>
+              <p class="wbSubDesc">一键切换猫猫糕的默认角色与行动准则，下方系统提示词编辑器与聊天窗口实时双向同步。</p>
+            </div>
+          </div>
+          <div id="expertPresetsGrid" class="wbGrid"></div>
+        </section>
+
+        <section id="panel-system-prompt" class="wbSectionBlock">
+          <div class="providersHeaderCard">
+            <div class="providersMeta">
+              <h2>系统提示词编辑与替换（<code>system-prompt</code>）</h2>
+              <p>支持直接修改默认拼装人设前后缀，或切换到「完整替换模式」彻底接管整个 System Prompt。</p>
+            </div>
+            <div class="providersToolbar">
+              <div class="modeSwitch" role="group" aria-label="系统提示词生效模式">
+                <button id="spModePersonaBtn" type="button" class="modeBtn" data-active="true">标准拼装模式</button>
+                <button id="spModeCompleteBtn" type="button" class="modeBtn">完整替换模式</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="spCard">
+            <div class="spToggleRow">
+              <label class="inlineCheck">
+                <input id="spIncludeIdentity" type="checkbox" checked>
+                <span>包含 DSH 身份开场白 (<code>includeHarnessIdentity</code>)</span>
+              </label>
+              <label class="inlineCheck">
+                <input id="spIncludeRuntime" type="checkbox" checked>
+                <span>包含动态运行时上下文 (<code>includeRuntimeContext</code>，如工作目录 / 权限 / 子智能体状态)</span>
+              </label>
+            </div>
+
+            <div id="spPersonaPane" class="spSection">
+              <div class="spFieldHead">
+                <div>
+                  <label for="spPersonaPrefix">开头人设前缀 (<code>personaPrefix</code>)</label>
+                  <span class="spMetaHint">支持变量：<code>{{model}}</code>、<code>{{provider}}</code>；留空则省略此段</span>
+                </div>
+                <div class="spMiniActions">
+                  <span id="spPrefixCount" class="spCharCount">0 字</span>
+                  <button id="spDefaultPrefixBtn" type="button" class="btn btn-mini">填回默认</button>
+                  <button id="spClearPrefixBtn" type="button" class="btn btn-mini">清空</button>
+                </div>
+              </div>
+              <textarea id="spPersonaPrefix" class="spTextarea spTextarea-sm" spellcheck="false" placeholder="输入开头人设提示词（例如：你是 {{model}} 驱动的本地助手…）"></textarea>
+
+              <div class="spFieldHead">
+                <div>
+                  <label for="spPersonaSuffix">核心工作准则 / 行为后缀 (<code>personaSuffix</code>)</label>
+                  <span class="spMetaHint">位于 DSH 工具指南段落之后；可直接替换为你的全套行为规则、调研规范或子智能体触发准则</span>
+                </div>
+                <div class="spMiniActions">
+                  <span id="spSuffixCount" class="spCharCount">0 字</span>
+                  <button id="spDefaultSuffixBtn" type="button" class="btn btn-mini">填回默认</button>
+                  <button id="spClearSuffixBtn" type="button" class="btn btn-mini">清空</button>
+                </div>
+              </div>
+              <textarea id="spPersonaSuffix" class="spTextarea spTextarea-lg" spellcheck="false" placeholder="输入核心工作准则 / 规则后缀…"></textarea>
+            </div>
+
+            <div id="spCompletePane" class="spSection" hidden>
+              <div class="spCompleteNotice">
+                启用「完整替换模式」后，DeepSeek Harness 将用下方完整文本替代内置开场白、工具文字提示段与前/后缀（仍会正常传入工具 JSON Schema，并根据上方开关决定是否注入动态运行目录上下文）。
+              </div>
+              <div class="spFieldHead">
+                <div>
+                  <label for="spCompleteText">完整系统提示词全文 (<code>complete: true</code>)</label>
+                  <label class="inlineCheck spInlineOption">
+                    <input id="spInterpolate" type="checkbox" checked>
+                    <span>解析 <code>{{model}}</code> / <code>{{provider}}</code> 变量（如需保留任意花括号请取消勾选）</span>
+                  </label>
+                </div>
+                <div class="spMiniActions">
+                  <span id="spCompleteCount" class="spCharCount">0 字</span>
+                  <button id="spFillTemplateBtn" type="button" class="btn btn-mini">从当前人设生成初稿</button>
+                  <button id="spClearCompleteBtn" type="button" class="btn btn-mini">清空</button>
+                </div>
+              </div>
+              <textarea id="spCompleteText" class="spTextarea spTextarea-xl" spellcheck="false" placeholder="在此编写完整的替换系统提示词…"></textarea>
+            </div>
+
+            <div class="settingsCardFoot">
+              <span id="spFootHint" class="footHint">保存后对下次发送立即生效，并与聊天窗口实时同步</span>
+              <button id="spSaveBtn" type="button" class="btn btn-primary">保存系统提示词</button>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- 4. 模型与设置 -->
+      <section id="panel-settings" class="panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <div class="wbSettingsSubBar" role="tablist" aria-label="模型与设置子页面">
+          <button type="button" class="wbSubTab" data-subtab="providers" data-active="true" aria-selected="true">
+            <span>模型接入</span>
+            <span id="tabBadgeProviders" class="tabBadge">1</span>
+          </button>
+          <button type="button" class="wbSubTab" data-subtab="search-loop" aria-selected="false">
+            <span>检索与并发</span>
+          </button>
+          <button type="button" class="wbSubTab" data-subtab="inventory" aria-selected="false">
+            <span>底层组件清单</span>
+            <span id="tabBadgeInventory" class="tabBadge">0</span>
+          </button>
+          <button type="button" class="wbSubTab" data-subtab="layers" aria-selected="false">
+            <span>配置叠层</span>
+            <span id="tabBadgeLayers" class="tabBadge">0</span>
+          </button>
+        </div>
+
+        <section id="panel-providers" class="wbSubPanel">
+          <div class="providersHeaderCard">
+            <div class="providersMeta">
+              <h2>模型接入与 JSON 配置托管（<code>providers.json</code>）</h2>
+              <p>支持接入本地引擎（Qwen4/vLLM/Ollama）及多路远程 API，独立配置协议、端点、认证、可选上下文长度及推理档位；兼容 <code>.ccursor/providers.json</code> 格式。</p>
+              <div class="providersPathRow">
+                <span>配置文件：</span>
+                <code id="providersJsonPathLabel">-</code>
+                <button id="openProvidersFolderBtn" type="button" class="btn btn-mini">打开目录</button>
+              </div>
+            </div>
+            <div class="providersToolbar">
+              <div class="modeSwitch" role="group" aria-label="编辑模式">
+                <button id="providerModeVisualBtn" type="button" class="modeBtn" data-active="true">可视化管理</button>
+                <button id="providerModeJsonBtn" type="button" class="modeBtn">JSON 源码编辑</button>
+              </div>
+              <div class="providersIoActions">
+                <select id="importModeSelect" class="selectInput selectInput-sm" aria-label="导入模式">
+                  <option value="merge">导入模式：合并</option>
+                  <option value="replace">导入模式：替换</option>
+                </select>
+                <button id="importProvidersBtn" type="button" class="btn btn-secondary">导入 JSON…</button>
+                <button id="exportProvidersBtn" type="button" class="btn btn-secondary">导出 JSON…</button>
+                <label class="inlineCheck">
+                  <input id="exportRedactCheck" type="checkbox">
+                  <span>导出隐藏 Key</span>
+                </label>
+                <button id="resetProvidersBtn" type="button" class="btn btn-danger-soft">恢复默认模型</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="providersVisualPane" class="providersVisualPane">
+            <div class="providersActionBar">
+              <div class="providersBarHint">点击模型上的“设为当前”可立即切换；编辑字段后点击右侧保存生效。</div>
+              <div class="providersBarBtns">
+                <button id="addProviderBtn" type="button" class="btn btn-secondary">+ 添加接入方</button>
+                <button id="saveProvidersVisualBtn" type="button" class="btn btn-primary">保存并应用配置</button>
+              </div>
+            </div>
+            <div id="providersListContainer" class="providersList"></div>
+          </div>
+
+          <div id="providersJsonPane" class="providersJsonPane" hidden>
+            <div class="providersActionBar">
+              <div class="providersBarHint" id="providersJsonStatus">直接编辑完整 providers.json（支持 <code>schemaVersion</code> / <code>$schemaVersion</code> 及任意模型扩展参数）</div>
+              <div class="providersBarBtns">
+                <button id="formatRawJsonBtn" type="button" class="btn btn-secondary">格式化</button>
+                <button id="copyRawJsonBtn" type="button" class="btn btn-secondary">复制 JSON</button>
+                <button id="saveRawJsonBtn" type="button" class="btn btn-primary">校验并保存 JSON</button>
+              </div>
+            </div>
+            <textarea id="providersRawEditor" class="jsonEditor" spellcheck="false" aria-label="providers.json 源码编辑器"></textarea>
+          </div>
+        </section>
+
+        <section id="panel-search-loop" class="wbSubPanel" hidden>
+          <div class="settingsGrid">
+            <article class="settingsCard">
+              <div class="settingsCardHead">
+                <div>
+                  <h2>Agent 循环与并发策略</h2>
+                  <p>对应 DSH <code>AgentLoopCard</code> 与桌面端异步多关键词检索并发上限。</p>
+                </div>
+                <span class="sourceChip">dsh-tools.patch.yml</span>
+              </div>
+              <div class="settingsCardBody">
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgMaxSearchQueries">单次并发独立搜索上限</label>
+                    <p>控制单轮多关键词查询并发度（范围 1–16，默认 8），与聊天右上角设置实时同步。</p>
+                  </div>
+                  <div class="fieldControl">
+                    <input id="cfgMaxSearchQueries" type="number" min="1" max="16" step="1" value="8" class="numInput">
+                    <span class="unit">条</span>
+                  </div>
+                </div>
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgMaxParallelToolCalls">单轮最大并行工具调用</label>
+                    <p>写入 <code>agent-loop.config.maxParallelToolCalls</code>，限制单轮 AI 同时并发触发工具总数（1–32）。</p>
+                  </div>
+                  <div class="fieldControl">
+                    <input id="cfgMaxParallelToolCalls" type="number" min="1" max="32" step="1" value="8" class="numInput">
+                    <span class="unit">并发</span>
+                  </div>
+                </div>
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgMaxLocalConcurrency">本地（local）对话并发上限</label>
+                    <p>仅管理本地（local）模型并行执行数（范围 1–8，默认 1）；远端 API 模型不受此并发锁限制。</p>
+                  </div>
+                  <div class="fieldControl">
+                    <input id="cfgMaxLocalConcurrency" type="number" min="1" max="8" step="1" value="1" class="numInput">
+                    <span class="unit">个</span>
+                  </div>
+                </div>
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgModelIdleUnloadMinutes">本地模型空闲自动卸载</label>
+                    <p>仅适用于猫猫糕启动的本地模型。所有本地任务结束后开始计时，默认 10 分钟。卸载后保留对话，下次发送时自动加载。</p>
+                  </div>
+                  <div class="fieldControl">
+                    <select id="cfgModelIdleUnloadMinutes" class="selectInput">
+                      <option value="3">3 分钟</option>
+                      <option value="5">5 分钟</option>
+                      <option value="10" selected>10 分钟</option>
+                      <option value="15">15 分钟</option>
+                      <option value="20">20 分钟</option>
+                      <option value="30">30 分钟</option>
+                      <option value="0">从不</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgCompactionRatio">动态压缩触发比例</label>
+                    <p>按所选上下文窗口动态缩放触发阈值（范围 40–95%，默认 80%），达上限时自动摘要折叠历史。</p>
+                  </div>
+                  <div class="fieldControl">
+                    <input id="cfgCompactionRatio" type="number" min="40" max="95" step="5" value="80" class="numInput">
+                    <span class="unit">%</span>
+                  </div>
+                </div>
+              </div>
+              <div class="settingsCardFoot">
+                <span class="footHint">保存后，自动卸载时间立即生效</span>
+                <button id="saveLoopBtn" type="button" class="btn btn-primary">保存运行设置</button>
+              </div>
+            </article>
+
+            <article class="settingsCard">
+              <div class="settingsCardHead">
+                <div>
+                  <h2>免费联网搜索与网页抓取</h2>
+                  <p>对应 DSH <code>WebSearchCard</code> 与工作区 <code>web-search-free</code> / <code>tool-web</code> 参数。</p>
+                </div>
+                <span class="sourceChip">web-search-free · tool-web</span>
+              </div>
+              <div class="settingsCardBody">
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgSearchProvider">首选搜索引擎</label>
+                    <p>公网搜索首要后端，不可用时自动按下方容灾列表回退。</p>
+                  </div>
+                  <div class="fieldControl">
+                    <select id="cfgSearchProvider" class="selectInput">
+                      <option value="bing">Bing</option>
+                      <option value="ddg">DuckDuckGo</option>
+                      <option value="ddg-lite">DuckDuckGo Lite</option>
+                      <option value="yahoo">Yahoo</option>
+                      <option value="so360">360 搜索</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="fieldRow fieldRow-col">
+                  <div class="fieldLabel">
+                    <label for="cfgFallbackOrder">搜索引擎容灾顺序</label>
+                    <p>英文逗号分隔，支持引擎 ID：<code>bing</code>, <code>ddg</code>, <code>ddg-lite</code>, <code>yahoo</code>, <code>so360</code></p>
+                  </div>
+                  <input id="cfgFallbackOrder" type="text" value="bing, ddg, ddg-lite, yahoo, so360" class="textInput">
+                </div>
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgAdvanceFetchBtn">结构化正文预抓取 (advanceFetchEnabled)</label>
+                    <p>联网检索结果不足时启用深入网页正文抓取增强。</p>
+                  </div>
+                  <button id="cfgAdvanceFetchBtn" type="button" role="switch" aria-checked="true" class="switch">
+                    <span class="switchThumb"></span>
+                  </button>
+                </div>
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgWebFetchBtn">启用内置网页抓取工具 (web_fetch)</label>
+                    <p>控制 <code>tool-web.config.fetch</code> 与模块激活状态。</p>
+                  </div>
+                  <button id="cfgWebFetchBtn" type="button" role="switch" aria-checked="true" class="switch">
+                    <span class="switchThumb"></span>
+                  </button>
+                </div>
+                <div class="fieldRow">
+                  <div class="fieldLabel">
+                    <label for="cfgFetchTimeoutMs">抓取超时 / 最大字符数</label>
+                    <p>超时范围 5000–120000 ms，字符上限 2000–100000。</p>
+                  </div>
+                  <div class="fieldControl fieldControl-pair">
+                    <input id="cfgFetchTimeoutMs" type="number" min="5000" max="120000" step="1000" value="45000" class="numInput numInput-wide" aria-label="抓取超时毫秒数">
+                    <span class="unit">ms</span>
+                    <input id="cfgFetchMaxOutputChars" type="number" min="2000" max="100000" step="1000" value="30000" class="numInput numInput-wide" aria-label="抓取最大返回字符数">
+                    <span class="unit">字</span>
+                  </div>
+                </div>
+              </div>
+              <div class="settingsCardFoot">
+                <span class="footHint">覆盖项保存在本地用户资料目录</span>
+                <button id="saveSearchBtn" type="button" class="btn btn-primary">保存搜索与抓取配置</button>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <section id="panel-inventory" class="wbSubPanel" hidden>
+          <div class="toolbar">
+            <label class="searchBox">
+              <span class="searchIcon" aria-hidden="true">⌕</span>
+              <input id="searchInput" type="search" placeholder="筛选工具名称、entryId、模块名或功能描述…">
+              <button id="clearSearchBtn" type="button" class="clearBtn" aria-label="清除搜索" hidden>×</button>
+            </label>
+            <div id="filterPills" class="filterPills" role="group" aria-label="按状态筛选">
+              <button type="button" class="filterPill" data-filter="all" data-active="true">全部 <span class="count" data-count="all">0</span></button>
+              <button type="button" class="filterPill" data-filter="enabled">已启用 <span class="count" data-count="enabled">0</span></button>
+              <button type="button" class="filterPill" data-filter="disabled">已停用 / 跳过 <span class="count" data-count="disabled">0</span></button>
+              <button type="button" class="filterPill" data-filter="overridden">已自定义 <span class="count" data-count="overridden">0</span></button>
+            </div>
+            <span id="searchMeta" class="searchMeta"></span>
+          </div>
+          <div id="groupsContainer" class="groupList"></div>
+        </section>
+
+        <section id="panel-layers" class="wbSubPanel" hidden>
+          <div class="layersHeaderCard">
+            <div class="layersMeta">
+              <h2>配置叠层组合链（<code>dsh --dump-config</code>）</h2>
+              <p>DSH 按顺序叠加各个配置文件，后层覆写前层同名条目。当前桌面补丁文件：<code id="patchPathLabel">-</code></p>
+              <div id="layerChain" class="layerChain"></div>
+            </div>
+            <div class="layersActions">
+              <button id="copyYamlBtn" type="button" class="btn btn-secondary">复制完整 YAML</button>
+            </div>
+          </div>
+          <div class="yamlCard">
+            <pre class="yamlPre"><code id="dumpYamlCode">正在加载 dsh --dump-config …</code></pre>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- 连接器授权与实测弹窗 -->
+  <dialog id="connectorModal" class="wbDialog" aria-labelledby="connectorModalTitle">
+    <div class="wbDialogHead">
+      <div id="connectorModalIcon" class="wbIconBox wbIconBox-lg" aria-hidden="true"></div>
+      <div class="wbDialogTitleWrap">
+        <div class="wbDialogTitleRow">
+          <h2 id="connectorModalTitle">连接器</h2>
+          <span id="connectorModalStatus" class="pill pill-muted">未连接</span>
+        </div>
+        <p id="connectorModalDesc"></p>
+      </div>
+      <button id="connectorModalClose" type="button" class="wbCloseBtn" aria-label="关闭弹窗">×</button>
+    </div>
+    <div id="connectorModalBody" class="wbDialogBody"></div>
+  </dialog>
+
+  <!-- 自定义连接器弹窗 -->
+  <dialog id="customConnectorModal" class="wbDialog" aria-labelledby="customConnectorTitle">
+    <div class="wbDialogHead">
+      <div class="wbIconBox wbIconBox-lg wbIcon-custom" aria-hidden="true">MCP</div>
+      <div class="wbDialogTitleWrap">
+        <div class="wbDialogTitleRow">
+          <h2 id="customConnectorTitle">自定义 MCP 连接器</h2>
+        </div>
+        <p>接入标准 Streamable-HTTP 远程 MCP 或本地 stdio MCP 服务（凭证由系统钥匙串加密保存）。</p>
+      </div>
+      <button id="customConnectorClose" type="button" class="wbCloseBtn" aria-label="关闭弹窗">×</button>
+    </div>
+    <form id="customConnectorForm" class="wbDialogBody" autocomplete="off">
+      <div class="wbTemplateBar">
+        <span>快捷模板：</span>
+        <button id="tplFeishuBtn" type="button" class="btn btn-mini">飞书官方 MCP</button>
+        <button id="tplHttpBtn" type="button" class="btn btn-mini">通用 HTTP MCP</button>
+        <button id="tplStdioBtn" type="button" class="btn btn-mini">本地 Python/Node stdio</button>
+      </div>
+      <div class="wbFormGrid">
+        <label class="wbField">
+          <span>连接器 ID（小写字母/数字/连字符）</span>
+          <input id="customIdInput" class="textInput" type="text" required pattern="[a-z0-9][a-z0-9-]{1,39}" placeholder="例如：feishu-work 或 company-wiki">
+        </label>
+        <label class="wbField">
+          <span>显示名称</span>
+          <input id="customNameInput" class="textInput" type="text" required maxlength="64" placeholder="例如：团队知识库 MCP">
+        </label>
+      </div>
+      <label class="wbField">
+        <span>功能说明</span>
+        <input id="customDescInput" class="textInput" type="text" maxlength="200" placeholder="简述用途（模型和界面都会参考此说明）">
+      </label>
+      <div class="modeSwitch wbTransportSwitch" role="group" aria-label="传输协议">
+        <button id="customTransportHttpBtn" type="button" class="modeBtn" data-active="true">Streamable-HTTP</button>
+        <button id="customTransportStdioBtn" type="button" class="modeBtn">Stdio 本地进程</button>
+      </div>
+      <div id="customHttpFields" class="wbFieldStack">
+        <label class="wbField">
+          <span>MCP 服务 URL（https:// 或 127.0.0.1）</span>
+          <input id="customUrlInput" class="textInput" type="url" placeholder="https://example.com/mcp">
+        </label>
+        <label class="wbField">
+          <span>Bearer Token（可选，留空保留已有或免认证）</span>
+          <input id="customTokenInput" class="textInput" type="password" spellcheck="false" placeholder="无需显示已保存 Token；留空则保持不变">
+        </label>
+      </div>
+      <div id="customStdioFields" class="wbFieldStack" hidden>
+        <div class="wbFormGrid">
+          <label class="wbField">
+            <span>启动命令 (command)</span>
+            <input id="customCommandInput" class="textInput" type="text" placeholder="例如：npx.cmd / node / python">
+          </label>
+          <label class="wbField">
+            <span>参数列表（每行一个或空格分隔）</span>
+            <input id="customArgsInput" class="textInput" type="text" placeholder="-y @larksuiteoapi/lark-mcp mcp">
+          </label>
+        </div>
+        <label class="wbField">
+          <span>环境变量（可选，每行 KEY=VALUE，不回显旧值）</span>
+          <textarea id="customEnvInput" class="spTextarea spTextarea-sm" spellcheck="false" placeholder="API_KEY=your_secret_value"></textarea>
+        </label>
+      </div>
+      <p id="customConnectorError" class="wbInlineError" role="alert" hidden></p>
+      <div class="wbDialogFoot">
+        <button id="customConnectorCancelBtn" type="button" class="btn btn-secondary">取消</button>
+        <button id="customConnectorSaveBtn" type="submit" class="btn btn-primary">保存并握手验证工具</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 技能详情弹窗 -->
+  <dialog id="skillDetailModal" class="wbDialog" aria-labelledby="skillDetailTitle">
+    <div class="wbDialogHead">
+      <div id="skillDetailIcon" class="wbIconBox wbIconBox-lg" aria-hidden="true">✦</div>
+      <div class="wbDialogTitleWrap">
+        <div class="wbDialogTitleRow">
+          <h2 id="skillDetailTitle">技能详情</h2>
+          <span id="skillDetailStatus" class="pill pill-muted">已启用</span>
+        </div>
+        <p id="skillDetailDesc"></p>
+      </div>
+      <button id="skillDetailClose" type="button" class="wbCloseBtn" aria-label="关闭弹窗">×</button>
+    </div>
+    <div class="wbDialogBody">
+      <div id="skillDetailMeta" class="wbMetaLine"></div>
+      <pre class="wbSkillPre"><code id="skillDetailContent"></code></pre>
+      <div id="skillDetailActions" class="wbDialogFoot"></div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

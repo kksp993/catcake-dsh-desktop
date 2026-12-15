@@ -1,0 +1,22 @@
+{
+  "aliases": {
+    "table": "qq_aliases",
+    "account": "account_id",
+    "kind": "kind",
+    "peer": "peer_id",
+    "name": "name",
+    "remark": "remark"
+  },
+  "messages": {
+    "table": "qq_messages",
+    "account": "account_id",
+    "kind": "kind",
+    "peer": "peer_id",
+    "id": "message_id",
+    "time": "sent_at",
+    "sender": "sender_name",
+    "text": "body"
+  },
+  "kinds": { "group": "group", "friend": "friend" },
+  "timeUnit": "seconds"
+}

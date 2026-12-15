@@ -1,0 +1,41 @@
+{
+  "name": "catcake-dsh-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CatCake DSH：以猫猫糕桌宠为入口的 DeepSeek Harness 桌面助手，支持模型管理、任务提示和手机接续。",
+  "main": "dsh-desktop.cjs",
+  "scripts": {
+    "start": "electron . --chat --manage-model",
+    "test": "node --test ../../test/*.test.cjs ../../test/*.test.mjs",
+    "test:auth-ui": "node ../../test/verify-auth-ui.cjs",
+    "test:desktop-ui": "node ../../test/verify-single-instance.cjs"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1"
+  },
+  "build": {
+    "appId": "local.catcake.dsh",
+    "productName": "CatCake DSH",
+    "extraResources": ["dsh-qq-window.ps1"],
+    "mac": {
+      "category": "public.app-category.lifestyle"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "files": [
+      "*.js",
+      "*.cjs",
+      "dsh-auth-probe.mjs",
+      "renderer/**/*",
+      "!dsh-tulpa-installer.cjs",
+      "!dsh-qq-{digest,pool,query,source,subscriptions}.cjs",
+      "!renderer/dsh-qq-digest.js"
+    ]
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
+    "pinyin-pro": "3.29.5",
+    "qrcode": "^1.5.4"
+  }
+}

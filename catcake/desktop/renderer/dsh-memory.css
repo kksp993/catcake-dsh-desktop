@@ -1,0 +1,31 @@
+aside { overflow-y: auto; }
+#memoryPanel { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--theme-sidebar-border); }
+.memory-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+#manageMemory { color: var(--theme-accent); font-size: 11px; padding: 2px 4px; border: none; background: transparent; }
+#manageMemory:hover:not(:disabled) { text-decoration: underline; }
+#memoryBar { display: flex; gap: 2px; min-width: 0; padding: 3px; margin: 5px 0 0; border: 1px solid #d6dfe1; background: #fff; border-radius: 9px; }
+#memoryBar label { position: relative; flex: 1; min-width: 0; cursor: pointer; }
+#memoryBar input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+#memoryBar span { display: flex; align-items: center; justify-content: center; gap: 4px; border-radius: 6px; height: 25px; color: #566371; font-size: 11px; font-weight: 600; white-space: nowrap; }
+#memoryBar label:hover span { background: #f1f5f9; }
+#memoryBar input:focus-visible + span { outline: 2px solid var(--theme-accent); outline-offset: 1px; }
+#memoryBar input:checked + span { color: white; background: #047857; }
+#memoryBar input[value="read"]:checked + span { background: #606975; }
+#memoryBar input[value="off"]:checked + span { background: #191c22; color: #ff9a9a; }
+#memoryBar input[value="off"]:checked + span::before { content: ''; width: 9px; height: 9px; border: 1.5px solid currentColor; border-radius: 50%; background: linear-gradient(45deg, transparent 43%, currentColor 44% 56%, transparent 57%); }
+#memoryBar:disabled label { cursor: default; }
+#memoryError { color: #b91c1c; }
+#memoryDialog { width: min(480px, 90vw); max-height: 80vh; padding: 18px; color: var(--theme-ink); border: 1px solid var(--theme-surface-border); border-radius: 16px; font-size: 13px; }
+#memoryDialog::backdrop { background: rgb(15 23 42 / 36%); }
+#memoryDialog h2 { font-size: 16px; margin: 0; }
+#memoryDialog p { line-height: 1.6; overflow-wrap: anywhere; }
+#memoryDialog button { font-size: 12px; padding: 5px 10px; border-radius: 7px; }
+#memoryDialog #saveMemory { color: white; background: var(--theme-accent); }
+#memoryText { width: 100%; padding: 9px; border-radius: 8px; border: 1px solid var(--theme-surface-border); margin-bottom: 8px; font: inherit; }
+#memoryItems article { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--theme-sidebar-border); }
+#memoryItems article p { margin: 0 0 6px; white-space: pre-wrap; }
+#memoryItems small { color: var(--theme-muted); flex: 1; }
+@media (max-height: 740px) {
+  aside { padding-block: 10px; gap: 6px; }
+  aside .details, aside .eyebrow { display: none; }
+}

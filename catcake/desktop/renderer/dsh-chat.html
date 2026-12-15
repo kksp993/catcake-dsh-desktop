@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' dsh-media: blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>CatCake DSH</title>
+  <link rel="stylesheet" href="dsh-chat.css">
+  <link rel="stylesheet" href="dsh-memory.css">
+  <script src="theme.js" defer></script>
+  <script src="markdown.js" defer></script>
+  <script src="dsh-memory.js" defer></script>
+  <script src="dsh-chat.js" defer></script>
+</head>
+<body>
+  <aside>
+    <div class="brand"><img id="brandCake" src="cakes3d/cake01.webp" alt="猫猫糕"><div class="brand-text"><strong id="brandName">CatCake</strong><span id="brandSub">DSH</span></div></div>
+    <p class="eyebrow">YOUR LOCAL COMPANION</p>
+    <button id="newConversation">New conversation</button>
+    <section class="history" aria-label="历史对话">
+      <div class="history-head"><h3 id="historyTitle">历史对话</h3><span id="historyCount">0</span></div>
+      <div id="historyList" class="history-list" role="list"></div>
+    </section>
+    <footer class="sidebar-footer" aria-label="猫猫糕陪伴与窗口控制">
+      <button id="sidebarPetBtn" type="button" class="sidebar-pet-btn" title="点一点猫猫糕，陪你聊聊天">
+        <span id="sidebarPetSpeech" class="sidebar-pet-speech" hidden></span>
+        <span id="sidebarPetStage" class="sidebar-pet-stage" aria-hidden="true">
+          <span id="sidebarPetShadow" class="sidebar-pet-shadow"></span>
+          <span id="sidebarPetGlow" class="sidebar-pet-glow"></span>
+          <img id="sidebarPetImg" src="cakes3d/cake01.webp" alt="猫猫糕" draggable="false">
+        </span>
+        <span id="sidebarPetCaption" class="sidebar-pet-caption">点我互动 · 猫猫糕</span>
+      </button>
+      <div class="sidebar-window-actions">
+        <button id="minimizeToTray" type="button">最小化到托盘</button>
+        <button id="restartApp" type="button" class="btn-restart-soft" title="重启猫猫糕并重新加载配置与本地环境">重启猫猫糕</button>
+        <button id="quitApp" type="button" class="btn-quit-soft" title="退出应用并停止所有后台任务与托管模型">完全关闭</button>
+      </div>
+    </footer>
+  </aside>
+  <dialog id="memoryDialog" aria-labelledby="memoryDialogTitle">
+    <div class="memory-heading"><h2 id="memoryDialogTitle">本机长期记忆</h2><button id="closeMemory" type="button">关闭</button></div>
+    <p id="memoryHelp"></p>
+    <form id="memoryForm">
+      <input id="memoryText" type="text" required maxlength="160" placeholder="输入一条偏好或经验（最多 160 字）" aria-label="记忆内容">
+      <div class="memory-heading">
+        <label><input type="checkbox" id="memoryPin"> 常用（优先召回）</label>
+        <div><button id="cancelMemoryEdit" type="button" hidden>取消编辑</button> <button id="saveMemory" type="submit">添加</button></div>
+      </div>
+    </form>
+    <p id="memoryError" role="alert" hidden></p>
+    <div id="memoryItems"></div>
+  </dialog>
+  <main>
+    <header>
+      <div><h1 id="heading">A little cake. A capable assistant.</h1><p id="subtitle">Chat with your existing DSH tools.</p></div>
+      <div class="header-actions">
+        <span id="phase" role="status">Ready</span>
+        <details id="settings" class="settings">
+          <summary id="settingsLabel" class="settings-toggle">Settings</summary>
+          <div class="settings-panel">
+            <div id="connectionCard" class="connection" data-locality="local" data-model-phase="ready">
+              <div class="connection-head">
+                <span id="connectionBadge" class="connection-badge">本地（local）</span>
+                <span id="connectionMeta" class="connection-meta">数据不离本机</span>
+              </div>
+              <div class="connection-title-row"><span class="dot" aria-hidden="true"></span><span id="connectionTitle">qwen4-35B-A3B_basalt_mvfp4</span></div>
+              <small id="connectionEndpoint">127.0.0.1:18180</small>
+              <span id="modelStatus" class="sr-only" role="status"></span>
+              <section id="memoryPanel" aria-label="本会话长期记忆">
+                <div class="memory-heading"><strong>会话记忆</strong><button id="manageMemory" type="button" disabled>管理</button></div>
+                <fieldset id="memoryBar" aria-label="记忆模式" aria-describedby="memoryHint" disabled>
+                  <label title="读取长期记忆，可保存新记忆"><input type="radio" name="memoryMode" value="write"><span>读写</span></label>
+                  <label title="可使用已有记忆，不新增、更新或生成候选"><input type="radio" name="memoryMode" value="read"><span>只读</span></label>
+                  <label title="不读取、不写入，每次独立回答"><input type="radio" name="memoryMode" value="off"><span>禁用</span></label>
+                </fieldset>
+                <div id="memoryHint" class="sr-only" role="status"></div>
+              </section>
+            </div>
+            <div class="settings-field">
+              <label for="settingsModelSelect">当前模型</label>
+              <div class="settings-row">
+                <select id="settingsModelSelect" aria-label="切换当前模型"></select>
+              </div>
+            </div>
+            <div class="settings-field settings-grid-2">
+              <div>
+                <label for="settingsEffortSelect">思考强度</label>
+                <div class="settings-row">
+                  <select id="settingsEffortSelect" aria-label="思考强度">
+                    <option value="off">关闭 · None</option>
+                    <option value="minimal">极简 · Minimal</option>
+                    <option value="low">轻量 · Low</option>
+                    <option value="medium">均衡 · Medium</option>
+                    <option value="high" selected>深度 · High</option>
+                    <option value="xhigh">超深 · XHigh</option>
+                    <option value="max">极限 · Max</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label for="settingsContextSelect">上下文长度</label>
+                <div class="settings-row">
+                  <select id="settingsContextSelect" aria-label="上下文长度"></select>
+                </div>
+              </div>
+            </div>
+            <button id="openModelSettingsBtn" type="button">模型接入与 JSON 配置…</button>
+            <button id="toolsManager" type="button">专家 · 技能 · 连接器…</button>
+            <hr class="settings-sep">
+            <div class="settings-field">
+              <label for="maxSearchQueries">并发独立搜索上限</label>
+              <div class="settings-row">
+                <input id="maxSearchQueries" type="number" min="1" max="16" step="1" value="8">
+                <span class="settings-unit">条（默认 8）</span>
+              </div>
+              <small id="searchQueriesHint" class="settings-hint">范围 1–16，异步并行发起</small>
+            </div>
+            <div class="settings-field">
+              <label for="maxLocalConcurrency">本地（local）并发数</label>
+              <div class="settings-row">
+                <input id="maxLocalConcurrency" type="number" min="1" max="8" step="1" value="1">
+                <span class="settings-unit">个（默认 1）</span>
+              </div>
+              <small id="localConcurrencyHint" class="settings-hint">仅限制本地模型；远端模型无限并发</small>
+            </div>
+            <div class="settings-field">
+              <label for="modelIdleUnloadMinutes">本地模型空闲自动卸载</label>
+              <div class="settings-row">
+                <select id="modelIdleUnloadMinutes">
+                  <option value="3">3 分钟</option>
+                  <option value="5">5 分钟</option>
+                  <option value="10" selected>10 分钟</option>
+                  <option value="15">15 分钟</option>
+                  <option value="20">20 分钟</option>
+                  <option value="30">30 分钟</option>
+                  <option value="0">从不</option>
+                </select>
+              </div>
+              <small class="settings-hint">任务结束后计时，释放显存并保留对话</small>
+            </div>
+            <div class="settings-field">
+              <label for="compactionRatio">动态压缩触发比例</label>
+              <div class="settings-row">
+                <input id="compactionRatio" type="number" min="40" max="95" step="5" value="80">
+                <span class="settings-unit">%（默认 80）</span>
+              </div>
+              <small id="compactionRatioHint" class="settings-hint">范围 40–95%，达到后自动摘要压缩</small>
+            </div>
+            <hr class="settings-sep">
+            <div class="settings-field settings-prompt-row">
+              <div class="settings-prompt-head">
+                <label>系统提示词</label>
+                <span id="systemPromptStatusPill" class="settings-pill">默认模板</span>
+              </div>
+              <small id="systemPromptHint" class="settings-hint">可前端替换 Persona 或完整接管 System Prompt，与 DSH 管理页同步</small>
+            </div>
+            <button id="openSystemPromptModal" type="button">系统提示词设置 / 替换…</button>
+            <button id="openMobileBridgeModal" type="button">连接手机… <span id="mobileSettingsPill" class="settings-pill">未开启</span></button>
+            <button id="cleanupWorkspaces" type="button">清理无关联文件夹…</button>
+            <hr class="settings-sep">
+            <details class="settings-diag">
+              <summary>工作区与会话信息</summary>
+              <div class="details"><h3>Workspace</h3><p id="workspace"></p><h3>Session</h3><p id="session">New</p></div>
+              <div class="boundary" id="boundary">Local model. Search queries use the internet. Tools can modify workspace files. No automatic privilege escalation.</div>
+            </details>
+          </div>
+        </details>
+      </div>
+    </header>
+    <div id="backgroundRunBanner" class="bg-run-banner" role="status" hidden>
+      <div class="bg-run-info">
+        <span class="tool-dot running" aria-hidden="true"></span>
+        <span id="backgroundRunText">后台任务执行中</span>
+      </div>
+      <div class="bg-run-actions">
+        <button id="returnToRunning" type="button" class="btn-link">切回实时查看</button>
+        <button id="stopBackgroundRun" type="button" class="btn-stop-mini">停止任务</button>
+      </div>
+    </div>
+    <section id="messages" aria-label="Conversation" aria-live="polite"></section>
+    <section id="questionCard" class="question-card" aria-label="模型向你提问" hidden></section>
+    <div id="liveThinking" class="live-thinking" hidden></div>
+    <details id="progress">
+      <summary id="progressSummary" class="progress-summary">
+        <span class="progress-left">
+          <span class="progress-caret" aria-hidden="true">▸</span>
+          <span id="progressTitle">Progress</span>
+        </span>
+        <span id="progressMetrics" class="progress-metrics" hidden>
+          <span id="metricTpsChip" class="metric-pill metric-pill-tps">
+            <span id="metricTpsDot" class="metric-dot" aria-hidden="true"></span>
+            <span id="metricTpsValue" class="metric-value">--</span>
+            <span id="metricTpsUnit" class="metric-unit">tok/s</span>
+          </span>
+          <span id="metricContextChip" class="metric-pill metric-pill-ctx">
+            <span class="metric-label">上下文</span>
+            <span id="metricContextValue" class="metric-value">0 / 128K</span>
+            <span class="metric-bar" aria-hidden="true">
+              <span id="metricContextFill" class="metric-bar-fill"></span>
+            </span>
+            <span id="metricContextPct" class="metric-pct">0%</span>
+          </span>
+        </span>
+      </summary>
+      <div id="preview" class="preview-box"></div>
+    </details>
+    <div id="error" role="alert" hidden></div>
+    <form id="composer">
+      <div id="quotedReferences" class="quoted-refs" hidden aria-label="引用的历史对话"></div>
+      <div id="quotedSnippets" class="quoted-snippets" hidden aria-label="选中的引用片段"></div>
+      <div id="attachments" class="attachments" hidden aria-label="待发送附件"></div>
+      <label for="prompt" class="sr-only">Message</label>
+      <textarea id="prompt" maxlength="32000" rows="3" placeholder="Ask me something..."></textarea>
+      <div class="composerFooter">
+        <div class="composer-tools">
+          <button type="button" id="attachFiles" class="attach-btn">添加附件</button>
+          <div id="thinkingControl" class="thinking-control">
+            <button type="button" id="thinkingTrigger" class="thinking-trigger" aria-haspopup="dialog" aria-expanded="false" data-tier="high">
+              <span id="thinkingTriggerModel" class="thinking-trigger-model">qwen4-35B-A3B_basalt_mvfp4</span>
+              <span class="thinking-trigger-dot" aria-hidden="true">·</span>
+              <span id="thinkingTriggerLabel" class="thinking-trigger-level">High</span>
+              <span class="thinking-trigger-caret" aria-hidden="true">▾</span>
+            </button>
+            <div id="thinkingPopover" class="thinking-popover" role="dialog" aria-label="思考强度调节" hidden>
+              <div class="thinking-head">
+                <span class="thinking-head-title">思考强度</span>
+                <span id="thinkingPopoverLevel" class="thinking-popover-level" data-tier="high">High</span>
+                <button type="button" id="thinkingResetBtn" class="thinking-reset-btn" title="恢复默认（High · 128K）" aria-label="恢复默认思考强度与上下文">↺</button>
+              </div>
+              <div id="thinkingSliderTrack" class="thinking-slider-track">
+                <div class="thinking-slider-clip">
+                  <div class="thinking-dots" aria-hidden="true">
+                    <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                  <div id="thinkingSliderFill" class="thinking-slider-fill" data-tier="high">
+                    <div class="thinking-sparkles" aria-hidden="true">
+                      <span class="constellation"><i class="s1"></i><i class="s2"></i></span>
+                      <span class="constellation"><i class="s1"></i><i class="s2"></i><i class="s3"></i></span>
+                      <span class="constellation"><i class="s1"></i><i class="s2"></i><i class="s3"></i></span>
+                      <span class="constellation"><i class="s1"></i><i class="s2"></i><i class="s3"></i></span>
+                      <span class="constellation"><i class="s1"></i><i class="s2"></i><i class="s3"></i></span>
+                      <span class="constellation"><i class="s1"></i><i class="s2"></i><i class="s3"></i></span>
+                    </div>
+                  </div>
+                </div>
+                <div id="thinkingSliderThumb" class="thinking-slider-thumb" data-tier="high"></div>
+                <input id="thinkingRange" class="thinking-range" type="range" min="0" max="6" step="1" value="4" aria-label="思考强度档位">
+              </div>
+              <hr class="thinking-sep">
+              <div class="thinking-rows">
+                <div class="thinking-row">
+                  <label for="contextWindowSelect" class="thinking-row-label">上下文长度 <span class="thinking-row-meta" id="contextWindowMeta">128K</span></label>
+                  <select id="contextWindowSelect" class="thinking-pill-select">
+                    <option value="16384">16K (16,384)</option>
+                    <option value="32768">32K (32,768)</option>
+                    <option value="65536">64K (65,536)</option>
+                    <option value="98304">96K (98,304)</option>
+                    <option value="131072">128K (默认)</option>
+                  </select>
+                </div>
+                <div class="thinking-row">
+                  <label for="activeModelSelect" class="thinking-row-label">模型 <span class="thinking-row-meta" id="activeModelCount">1</span></label>
+                  <div class="thinking-model-controls">
+                    <select id="activeModelSelect" class="thinking-pill-select thinking-model-select" aria-label="切换当前模型">
+                      <option value="qwen4-local	qwen4-local">qwen4-35B-A3B_basalt_mvfp4</option>
+                    </select>
+                    <button type="button" id="thinkingModelPill" class="thinking-icon-pill-btn" title="打开模型与 JSON 配置">⚙ JSON</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <small id="inputHint">Enter to send / Shift+Enter for a new line</small>
+        </div>
+        <div><button type="button" id="stop" disabled>Stop</button><button type="submit" id="send" disabled>Send</button></div>
+      </div>
+    </form>
+    <footer id="footer">Closing this window hides it. Double-click your cake to return. Quit from the tray menu.</footer>
+  </main>
+
+  <div id="selectionQuotePopover" class="selection-popover" role="toolbar" aria-label="选中文本操作" hidden>
+    <button type="button" id="selectionAskCatcakeBtn" class="selection-popover-btn selection-popover-primary">询问猫猫糕</button>
+    <span class="selection-popover-sep" aria-hidden="true"></span>
+    <button type="button" id="selectionCopyBtn" class="selection-popover-btn">复制</button>
+  </div>
+
+  <div id="historyContextMenu" class="ctx-menu" role="menu" aria-label="历史对话操作" hidden>
+    <button type="button" id="ctxQuoteBtn" class="ctx-menu-item" role="menuitem">📌 引用到当前对话</button>
+    <button type="button" id="ctxOpenFolderBtn" class="ctx-menu-item" role="menuitem">📂 打开隔离文件夹</button>
+    <hr class="ctx-menu-sep">
+    <button type="button" id="ctxDeleteBtn" class="ctx-menu-item ctx-menu-danger" role="menuitem">🗑 删除对话…</button>
+  </div>
+
+  <div id="confirmDeleteModal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle">
+      <h2 id="deleteModalTitle">确认删除历史对话</h2>
+      <p id="deleteTargetSummary" class="modal-summary"></p>
+      <div id="deleteFolderBox" class="modal-box">
+        <div id="deleteFolderInfo" class="modal-box-meta"></div>
+        <label class="modal-check">
+          <input id="deleteWorkspaceCheck" type="checkbox" checked>
+          <span>同时永久删除该对话的隔离文件夹内容（不可恢复）</span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="deleteCancelBtn">取消</button>
+        <button type="button" id="deleteConfirmBtn" class="btn-danger">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cleanupModal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="cleanupModalTitle">
+      <h2 id="cleanupModalTitle">清理无 Session 关联的垃圾文件夹</h2>
+      <p id="cleanupSummaryText" class="modal-summary">仅扫描各对话独立工作区根目录下的未关联或无有效 Session 的文件夹。</p>
+      <div id="cleanupFolderList" class="cleanup-list"></div>
+      <div class="modal-actions">
+        <button type="button" id="cleanupRefreshBtn">重新扫描</button>
+        <span class="modal-spacer"></span>
+        <button type="button" id="cleanupCancelBtn">关闭</button>
+        <button type="button" id="cleanupConfirmBtn" class="btn-danger" disabled>清理选中文件夹</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="mobileModal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="mobileModalTitle">
+      <div class="modal-head-row">
+        <div>
+          <h2 id="mobileModalTitle">连接手机（仅私网 Tailscale） <span id="mobileStatusPill" class="settings-pill">未开启</span></h2>
+          <p id="mobileModalSummary" class="modal-summary">可选择仅共享当前单一会话，或授权访问全部会话（支持在手机切换历史会话及新建对话）；敏感工具授权仍需在电脑确认。</p>
+        </div>
+        <button type="button" id="mobileToggleBtn" class="btn-accent-solid">开启手机共享</button>
+      </div>
+
+      <div id="mobileErrorBox" class="sp-modal-error" role="alert" hidden></div>
+
+      <div class="modal-box">
+        <div class="mobile-scope-row">
+          <span class="mobile-meta-label">授权范围</span>
+          <div class="mobile-scope-switch" role="group" aria-label="手机端会话访问范围">
+            <button type="button" id="mobileScopeSingleBtn" class="mobile-scope-btn" aria-pressed="false">仅当前会话</button>
+            <button type="button" id="mobileScopeAllBtn" class="mobile-scope-btn" aria-pressed="true">全部会话（可切换与新建）</button>
+          </div>
+        </div>
+        <p id="mobileScopeHint" class="settings-hint">开启后仅绑定当前打开的会话，电脑切换其他对话时手机端自动暂停。</p>
+        <div class="mobile-meta-row">
+          <span class="mobile-meta-label">共享范围</span>
+          <strong id="mobileSharedSessionLabel">未共享</strong>
+        </div>
+        <div class="mobile-meta-row">
+          <span class="mobile-meta-label">在线连接</span>
+          <span id="mobileConnectionSummary">未连接</span>
+        </div>
+        <div class="mobile-meta-row">
+          <span class="mobile-meta-label">电脑地址 / IP</span>
+          <span id="mobileEndpointSummary">开启共享后显示 Tailscale 域名与 IP</span>
+        </div>
+        <div class="mobile-meta-row">
+          <span class="mobile-meta-label">安装包分发</span>
+          <span id="mobileApkSummary">检测中…</span>
+        </div>
+      </div>
+
+      <div id="mobileCredBox" class="modal-box" hidden>
+        <div class="mobile-device-row">
+          <div>
+            <strong>IP / 凭证免扫码直连</strong>
+            <div id="mobileCredHint" class="settings-hint">生成长期设备凭证并复制（桌面重启后自动恢复共享，手机可随时直连）</div>
+          </div>
+          <button type="button" id="mobileIssueCredBtn" class="btn-accent-solid">生成并复制凭证</button>
+        </div>
+      </div>
+
+      <div id="mobilePausedBox" class="mobile-banner-warn" hidden>
+        <div class="mobile-banner-text">
+          <strong>共享已暂停</strong>
+          <p id="mobilePausedReasonText"></p>
+        </div>
+        <button type="button" id="mobileResumeBtn" class="btn-accent-solid" hidden>恢复共享</button>
+      </div>
+
+      <div id="mobilePendingPairBox" class="mobile-pair-confirm" hidden>
+        <div class="mobile-pair-confirm-head">
+          <strong>新手机配对确认</strong>
+          <span id="mobileConfirmCodeBadge" class="mobile-confirm-code">000000</span>
+        </div>
+        <p id="mobilePendingDeviceInfo" class="modal-summary"></p>
+        <p class="settings-hint">请核对手机端显示的 6 位确认码一致后再点击「确认授权」。授权后将替换已有设备，且允许该手机向当前会话发送指令。</p>
+        <div class="modal-actions">
+          <button type="button" id="mobileRejectPairBtn" class="btn-danger">拒绝</button>
+          <button type="button" id="mobileApprovePairBtn" class="btn-accent-solid">确认授权</button>
+        </div>
+      </div>
+
+      <div id="mobileDeviceBox" class="modal-box" hidden>
+        <div class="mobile-device-row">
+          <div>
+            <strong>已授权设备：<span id="mobileAuthorizedName"></span></strong>
+            <div id="mobileAuthorizedMeta" class="settings-hint"></div>
+          </div>
+          <button type="button" id="mobileRevokeBtn" class="btn-danger">撤销设备</button>
+        </div>
+      </div>
+
+      <div id="mobileQrBox" class="mobile-qr-box" hidden>
+        <img id="mobileQrImg" class="mobile-qr-img" alt="猫猫糕手机配对二维码">
+        <div class="mobile-qr-info">
+          <strong>在手机猫猫糕「电脑」页扫码配对</strong>
+          <p class="settings-hint">二维码仅包含协议版本、Tailscale HTTPS 地址与单次短时配对码，不含长期密钥。</p>
+          <p id="mobileQrCountdown" class="mobile-qr-countdown"></p>
+          <button type="button" id="mobileRefreshQrBtn" class="btn-mini-outline">刷新配对码</button>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <span class="settings-hint">最小化到托盘将继续共享；已授权凭证默认记住所有对话并支持桌面重启后自动恢复，随时可点「撤销设备」手动回收权限。</span>
+        <span class="modal-spacer"></span>
+        <button type="button" id="mobileCloseBtn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="systemPromptModal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-card-xl" role="dialog" aria-modal="true" aria-labelledby="chatSpModalTitle">
+      <div class="modal-head-row">
+        <div>
+          <h2 id="chatSpModalTitle">系统提示词设置与替换 <span id="chatSpModeBadge" class="settings-pill">默认模板</span></h2>
+          <p class="modal-summary">在此编辑并保存到 <code>dsh-tools.patch.yml</code>，与「DSH 模型与工具管理 → 系统提示词」双向实时同步。</p>
+        </div>
+        <button type="button" id="chatSpOpenDshTabBtn" class="btn-mini-outline">在 DSH 管理页打开 ↗</button>
+      </div>
+
+      <div class="sp-modal-scroll">
+        <div class="sp-mode-bar" role="group" aria-label="提示词生效模式">
+          <button type="button" id="chatSpModePersonaBtn" class="sp-mode-btn" data-active="true">标准拼装模式（保留 DSH 工具指令）</button>
+          <button type="button" id="chatSpModeCompleteBtn" class="sp-mode-btn">完整替换模式（接管全部系统提示词）</button>
+        </div>
+
+        <div class="sp-flags-row">
+          <label class="modal-check"><input id="chatSpIncludeIdentity" type="checkbox" checked><span>包含 DSH 身份开场白 (<code>includeHarnessIdentity</code>)</span></label>
+          <label class="modal-check"><input id="chatSpIncludeRuntime" type="checkbox" checked><span>包含动态运行时上下文 (<code>includeRuntimeContext</code>)</span></label>
+        </div>
+
+        <div id="chatSpPersonaPane" class="sp-pane">
+          <div class="sp-field-head">
+            <label for="chatSpPersonaPrefix">开头人设前缀 (<code>personaPrefix</code>)</label>
+            <div class="sp-field-actions">
+              <span id="chatSpPrefixCount" class="sp-char-count">0 字</span>
+              <button type="button" id="chatSpDefaultPrefixBtn" class="btn-mini-outline">填回默认</button>
+              <button type="button" id="chatSpClearPrefixBtn" class="btn-mini-outline">清空</button>
+            </div>
+          </div>
+          <textarea id="chatSpPersonaPrefix" class="sp-textarea sp-textarea-sm" spellcheck="false" placeholder="开头人设（支持 {{model}}、{{provider}} 变量）"></textarea>
+
+          <div class="sp-field-head">
+            <label for="chatSpPersonaSuffix">核心工作准则 / 规则后缀 (<code>personaSuffix</code>)</label>
+            <div class="sp-field-actions">
+              <span id="chatSpSuffixCount" class="sp-char-count">0 字</span>
+              <button type="button" id="chatSpDefaultSuffixBtn" class="btn-mini-outline">填回默认</button>
+              <button type="button" id="chatSpClearSuffixBtn" class="btn-mini-outline">清空</button>
+            </div>
+          </div>
+          <textarea id="chatSpPersonaSuffix" class="sp-textarea sp-textarea-md" spellcheck="false" placeholder="工作准则与规则后缀（支持 {{model}}、{{provider}} 变量）"></textarea>
+        </div>
+
+        <div id="chatSpCompletePane" class="sp-pane" hidden>
+          <div class="sp-complete-tip">完整替换模式会用以下文本替换所有内置系统提示词文本段（工具 JSON Schema 仍会正常携带）。</div>
+          <div class="sp-field-head">
+            <label class="modal-check"><input id="chatSpInterpolate" type="checkbox" checked><span>解析 <code>{{model}}</code> / <code>{{provider}}</code> 变量</span></label>
+            <div class="sp-field-actions">
+              <span id="chatSpCompleteCount" class="sp-char-count">0 字</span>
+              <button type="button" id="chatSpFillTemplateBtn" class="btn-mini-outline">从当前人设生成初稿</button>
+              <button type="button" id="chatSpClearCompleteBtn" class="btn-mini-outline">清空</button>
+            </div>
+          </div>
+          <textarea id="chatSpCompleteText" class="sp-textarea sp-textarea-lg" spellcheck="false" placeholder="输入完整系统提示词内容…"></textarea>
+        </div>
+      </div>
+
+      <div id="chatSpError" class="sp-modal-error" role="alert" hidden></div>
+
+      <div class="modal-actions">
+        <button type="button" id="chatSpResetBtn" class="btn-danger">恢复默认</button>
+        <span class="modal-spacer"></span>
+        <button type="button" id="chatSpCancelBtn">取消</button>
+        <button type="button" id="chatSpSaveBtn" class="btn-accent-solid">保存并同步</button>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

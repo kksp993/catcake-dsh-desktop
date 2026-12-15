@@ -1,0 +1,7 @@
+# Windows / CPython 3.12: install into runtime/qwen4-agent-harness/.venv-work.
+# The media broker imports the vault module even without an account login.
+-r runtime/qwen4-agent-harness/requirements-work.txt
+-r runtime/qwen4-agent-harness/requirements-vault.txt
+
+# Do not merge requirements-community.txt (MCP 1.x) with this MCP 2.x environment.
+# See DEPLOYMENT.md for its separate venv, the Node packages and optional engines.

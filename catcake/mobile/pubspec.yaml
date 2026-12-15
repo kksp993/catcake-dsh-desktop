@@ -1,0 +1,47 @@
+name: cat_pet_mobile
+description: CatCake DSH 安卓客户端，连接受信任的电脑，继续已共享的助手会话。
+publish_to: 'none'
+version: 0.1.0+34
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  supabase_flutter: ^2.8.0
+  audioplayers: ^6.1.0
+  shared_preferences: ^2.3.0
+  url_launcher: ^6.3.0
+  file_picker: ^10.3.7
+  flutter_local_notifications: ^18.0.1
+  webview_flutter: ^4.14.1
+  webview_flutter_android: ^4.14.1 # pet3d_debug_android.dart 开 DevTools 调试用（align 主包版本）
+  flutter_chat_ui: ^2.12.0
+  flutter_chat_core: ^2.9.1
+  mobile_scanner: ^7.5.1
+  flutter_secure_storage: ^10.3.4
+  crypto: ^3.0.8
+  uuid: ^4.7.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/cakes/
+    - assets/meows/
+    - assets/pet3d/
+    - assets/pet3d/models/
+    - assets/pet3d/models/anims/
+    - assets/pet3d/vendor/three/
+    - assets/pet3d/vendor/three/loaders/
+    - assets/pet3d/vendor/three/utils/
+    - assets/schema.sql
+  fonts:
+    - family: AppFont
+      fonts:
+        - asset: assets/AppFont.otf

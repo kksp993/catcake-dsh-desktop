@@ -1,0 +1,4 @@
+# Separate environment: these readers use FastMCP 1.x, not the work SDK 2.x.
+mcp==1.30.0
+linux-do-mcp @ git+https://github.com/Pleasurecruise/linux-do-mcp.git@48fdef0f630d375f774ce1bbbf216fd37d02e640#subdirectory=src/linux-do-mcp/python
+xiaoheihe-mcp @ git+https://github.com/foxlesbiao/xiaoheihe-mcp.git@97b485b295e69a9957e03527438ffdc28c53cb38
