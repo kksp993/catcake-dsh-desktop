@@ -23,6 +23,7 @@ const els = {
   subTabs: [...document.querySelectorAll('.wbSubTab')],
   subPanels: {
     providers: document.getElementById('panel-providers'),
+    'computer-use': document.getElementById('panel-computer-use'),
     'search-loop': document.getElementById('panel-search-loop'),
     inventory: document.getElementById('panel-inventory'),
     layers: document.getElementById('panel-layers'),
@@ -113,8 +114,9 @@ const uiState = {
   providersPayload: null,
   providersDraft: null,
   providerEditMode: 'visual',
-  busyEntries: new Set(),
-  loading: false,
+  loadingInventorySeq: 0,
+  savingTool: false,
+  refreshAfterSave: false,
   toastTimer: null,
 };
 
@@ -192,7 +194,76 @@ function clearError() {
   els.errorBanner.textContent = '';
 }
 
-const SETTINGS_SUBTABS = ['providers', 'search-loop', 'inventory', 'layers'];
+const SETTINGS_SUBTABS = Object.keys(els.subPanels);
+
+const computerUseInput = document.getElementById('computerUseInput');
+const controlSwitches = els.subPanels['computer-use'].querySelectorAll('[data-control-entry]');
+
+function controlEntry(entryId) {
+  return uiState.inventory?.entries.find(entry => entry.id === entryId);
+}
+
+function inventoryBusy() {
+  return uiState.loadingInventorySeq !== 0 || uiState.savingTool;
+}
+
+function syncInventoryControls() {
+  const busy = inventoryBusy();
+  els.refreshBtn.disabled = busy;
+  els.resetBtn.disabled = busy || !uiState.inventory?.overrideCount;
+  for (const button of els.groupsContainer.querySelectorAll('.switch, .cardActions .btn-danger-soft')) {
+    button.disabled = busy;
+  }
+  renderComputerUseSettings();
+}
+
+function renderComputerUseSettings() {
+  const provider = controlEntry('cua-windows');
+  const busy = inventoryBusy();
+  const appsEnabled = Boolean(provider?.editable && provider.enabled);
+  els.subPanels['computer-use'].setAttribute('aria-busy', String(busy));
+  for (const button of controlSwitches) {
+    const entry = controlEntry(button.dataset.controlEntry);
+    button.disabled = busy || !entry?.editable;
+    button.setAttribute('aria-checked', String(Boolean(entry?.enabled)));
+  }
+  computerUseInput.disabled = busy || !appsEnabled;
+  computerUseInput.setAttribute('aria-checked', String(appsEnabled && provider.config?.blockSystemInput === false));
+  const unavailable = !uiState.inventory ? (busy ? '正在读取配置…' : '未能读取工具清单')
+    : !provider?.editable ? 'Windows 控制不可用' : 'Windows 应用已关闭';
+  const version = provider?.version ? ` ${provider.version}` : '';
+  document.getElementById('computerUseStatus').textContent = provider?.editable
+    ? `CUA${version} · ${appsEnabled ? '已启用' : '已关闭'}` : unavailable;
+  document.getElementById('computerUseInputHint').textContent = appsEnabled
+    ? '开启后仍需你单独确认，仅本轮有效。关闭后不能使用系统指针、直接打字、粘贴或滚轮。窗口点击和控件操作仍可用，应用启动或弹窗仍可能切换焦点。'
+    : '仅在启用 Windows 应用后才能申请系统键鼠。此开关不授予权限。';
+  const config = uiState.providersPayload?.providersConfig;
+  const selection = config?.providers?.find(item => item.id === config.activeProviderId);
+  const model = selection?.models?.find(item => item.id === config.activeModelId);
+  const modelName = model?.displayName || model?.id;
+  const imageSupport = !model ? '未能确认当前模型的图像输入配置。'
+    : model.supportsImages === true ? `${modelName}：模型配置声明支持图像输入，本页未实测识别能力。`
+      : `${modelName}：模型配置未声明支持图像输入。`;
+  document.getElementById('computerUseVision').textContent = !appsEnabled && provider?.editable
+    ? `${unavailable}，无法通过电脑操控截取窗口。${imageSupport}` : imageSupport;
+}
+
+for (const button of controlSwitches) {
+  button.addEventListener('click', () => {
+    const entry = controlEntry(button.dataset.controlEntry);
+    if (entry?.editable) void handleToggleEntry(entry, !entry.enabled);
+  });
+}
+computerUseInput.addEventListener('click', () => {
+  const provider = controlEntry('cua-windows');
+  if (!provider?.enabled || !provider.editable) return;
+  const blockSystemInput = provider.config?.blockSystemInput === false;
+  void saveToolPreference(() => window.dshToolsApi.updateEntryConfig({
+    entryId: provider.id, configPatch: { blockSystemInput },
+  }), `系统键鼠申请已${blockSystemInput ? '关闭' : '开启'}，下一轮生效`);
+});
+document.getElementById('computerUseConnect').addEventListener('click', () => switchTab('connectors:opencli'));
+document.getElementById('computerUseModel').addEventListener('click', () => switchSettingsSubTab('providers'));
 
 function syncResetButtonVisibility() {
   if (!els.resetBtn) return;
@@ -941,6 +1012,7 @@ function renderProvidersVisual() {
 function applyProvidersPayload(payload) {
   if (!payload) return;
   uiState.providersPayload = payload;
+  renderComputerUseSettings();
   uiState.providersDraft = structuredClone(payload.providersConfig);
   els.providersJsonPathLabel.textContent = payload.providersJsonPath || '-';
   const enabledModels = (payload.providersConfig?.providers || [])
@@ -1013,6 +1085,12 @@ function renderCard(entry) {
   titleSpan.textContent = entry.title || entry.id;
   titleRow.appendChild(titleSpan);
 
+  if (['computer-use', 'cua-windows', 'mcp-slipwing'].includes(entry.id)) {
+    const experimentalBadge = document.createElement('span');
+    experimentalBadge.className = 'experimentalBadge';
+    experimentalBadge.textContent = '实验性';
+    titleRow.appendChild(experimentalBadge);
+  }
   if (entry.version) {
     const ver = document.createElement('span');
     ver.className = 'versionTag';
@@ -1076,7 +1154,7 @@ function renderCard(entry) {
     switchBtn.setAttribute('role', 'switch');
     switchBtn.setAttribute('aria-checked', entry.enabled ? 'true' : 'false');
     switchBtn.setAttribute('aria-label', `切换 ${entry.title || entry.id}`);
-    switchBtn.disabled = uiState.busyEntries.has(entry.id) || uiState.loading;
+    switchBtn.disabled = inventoryBusy();
     const thumb = document.createElement('span');
     thumb.className = 'switchThumb';
     switchBtn.appendChild(thumb);
@@ -1151,6 +1229,7 @@ function renderCard(entry) {
         clearBtn.type = 'button';
         clearBtn.className = 'btn btn-xs btn-danger-soft';
         clearBtn.textContent = '撤销此项覆写';
+        clearBtn.disabled = inventoryBusy();
         clearBtn.addEventListener('click', () => void handleClearOverride(entry));
         actions.appendChild(clearBtn);
       }
@@ -1308,6 +1387,7 @@ function renderLayersTab() {
 
 function renderAll(inventory) {
   uiState.inventory = inventory;
+  renderComputerUseSettings();
   connectorPanel.renderTools(inventory.entries);
   const total = inventory.entries.length;
   const enabledCount = inventory.entries.filter((e) => e.enabled).length;
@@ -1317,7 +1397,7 @@ function renderAll(inventory) {
   if (inventory.overrideCount > 0) {
     els.overridePill.textContent = `已自定义 ${inventory.overrideCount} 项`;
     els.overridePill.hidden = false;
-    els.resetBtn.disabled = false;
+    els.resetBtn.disabled = inventoryBusy();
   } else {
     els.overridePill.hidden = true;
     els.resetBtn.disabled = true;
@@ -1374,62 +1454,64 @@ async function reloadSystemPrompt() {
   }
 }
 
-async function reloadInventory() {
+async function reloadInventory({ keepError = false } = {}) {
+  if (uiState.savingTool) {
+    uiState.refreshAfterSave = true;
+    return;
+  }
   const seq = ++uiState.inventorySeq;
-  uiState.loading = true;
-  els.refreshBtn.disabled = true;
-  clearError();
+  uiState.loadingInventorySeq = seq;
   try {
+    syncInventoryControls();
+    if (!keepError) clearError();
     const inv = await window.dshToolsApi.getInventory();
+    if (seq === uiState.inventorySeq) renderAll(inv);
+  } catch (err) {
+    if (seq === uiState.inventorySeq) showError(err);
+  } finally {
+    // Other settings can supersede this result without starting a new refresh.
+    if (seq === uiState.loadingInventorySeq) {
+      uiState.loadingInventorySeq = 0;
+      if (!uiState.inventory) els.summaryPill.textContent = '清单未加载';
+      syncInventoryControls();
+    }
+  }
+}
+
+function handleToggleEntry(entry, nextEnabled) {
+  return saveToolPreference(() => window.dshToolsApi.toggleEntry({
+    entryId: entry.id, disabled: !nextEnabled,
+  }), `${entry.title || entry.id} 已${nextEnabled ? '启用' : '停用'}，下一轮生效`);
+}
+
+async function saveToolPreference(save, successMessage) {
+  if (inventoryBusy()) return;
+  const seq = ++uiState.inventorySeq;
+  uiState.savingTool = true;
+  try {
+    syncInventoryControls();
+    clearError();
+    const updated = await save();
     if (seq === uiState.inventorySeq) {
-      renderAll(inv);
+      renderAll(updated);
+      showToast(successMessage);
     }
   } catch (err) {
     if (seq === uiState.inventorySeq) showError(err);
   } finally {
-    if (seq === uiState.inventorySeq) {
-      uiState.loading = false;
-      els.refreshBtn.disabled = false;
+    uiState.savingTool = false;
+    if (uiState.refreshAfterSave) {
+      uiState.refreshAfterSave = false;
+      void reloadInventory({ keepError: true });
+    } else {
+      syncInventoryControls();
     }
   }
 }
 
-async function handleToggleEntry(entry, nextEnabled) {
-  const seq = ++uiState.inventorySeq;
-  uiState.busyEntries.add(entry.id);
-  clearError();
-  try {
-    const updated = await window.dshToolsApi.toggleEntry({
-      entryId: entry.id,
-      disabled: !nextEnabled,
-    });
-    if (seq === uiState.inventorySeq) {
-      renderAll(updated);
-      showToast(`${entry.title || entry.id} 已${nextEnabled ? '启用' : '停用'}（已写入用户补丁）`);
-    }
-  } catch (err) {
-    showError(err);
-    renderInventoryGroups();
-  } finally {
-    uiState.busyEntries.delete(entry.id);
-  }
-}
-
-async function handleClearOverride(entry) {
-  const seq = ++uiState.inventorySeq;
-  uiState.busyEntries.add(entry.id);
-  clearError();
-  try {
-    const updated = await window.dshToolsApi.clearEntryOverride(entry.id);
-    if (seq === uiState.inventorySeq) {
-      renderAll(updated);
-      showToast(`已撤销「${entry.title || entry.id}」的自定义覆写`);
-    }
-  } catch (err) {
-    showError(err);
-  } finally {
-    uiState.busyEntries.delete(entry.id);
-  }
+function handleClearOverride(entry) {
+  return saveToolPreference(() => window.dshToolsApi.clearEntryOverride(entry.id),
+    `已撤销「${entry.title || entry.id}」的自定义覆写`);
 }
 
 els.searchInput.addEventListener('input', () => {
@@ -1458,19 +1540,9 @@ els.refreshBtn.addEventListener('click', () => {
   connectorPanel.refresh();
 });
 
-els.resetBtn.addEventListener('click', async () => {
-  const seq = ++uiState.inventorySeq;
-  clearError();
-  els.resetBtn.disabled = true;
-  try {
-    const updated = await window.dshToolsApi.resetOverrides();
-    if (seq === uiState.inventorySeq) {
-      renderAll(updated);
-      showToast('已恢复默认 DSH 工具配置（清空桌面自定义补丁）');
-    }
-  } catch (err) {
-    showError(err);
-  }
+els.resetBtn.addEventListener('click', () => {
+  void saveToolPreference(() => window.dshToolsApi.resetOverrides(),
+    '已恢复默认 DSH 工具配置（清空桌面自定义补丁）');
 });
 
 for (const sw of [els.cfgAdvanceFetchBtn, els.cfgWebFetchBtn]) {

@@ -258,6 +258,20 @@ select:focus-visible {
   color: var(--theme-accent);
 }
 
+.experimentalBadge {
+  display: inline-block;
+  vertical-align: middle;
+  padding: 0 6px;
+  border: 1px solid var(--warn-border);
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
 .content {
   flex: 1;
   width: 100%;
@@ -892,6 +906,23 @@ select:focus-visible {
 .settingsCardBody {
   padding: 8px 18px;
 }
+
+#panel-computer-use > .settingsCardHead {
+  grid-column: 1 / -1;
+  border: 1px solid var(--warn-border);
+  border-radius: 14px;
+  background: var(--warn-bg);
+}
+#computerUseNotice { color: var(--warn); line-height: 1.6; }
+#panel-computer-use .settingsCardHead { flex-wrap: wrap; }
+#panel-computer-use .settingsCardHead > div { flex: 1 1 200px; }
+#panel-computer-use .fieldLabel { min-width: 0; overflow-wrap: anywhere; }
+#panel-computer-use .fieldLabel p { line-height: 1.6; }
+#panel-computer-use .fieldLabel p + p { margin-top: 4px; }
+#panel-computer-use .fieldRow > .btn { flex: none; }
+#panel-computer-use .fieldRow:has(.switch:enabled) label[for] { cursor: pointer; }
+#panel-computer-use .switch { width: 40px; height: 24px; }
+#panel-computer-use .switchThumb { width: 18px; height: 18px; }
 
 .fieldRow {
   display: flex;

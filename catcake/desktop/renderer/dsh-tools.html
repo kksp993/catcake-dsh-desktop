@@ -180,6 +180,7 @@
             <div id="spCompletePane" class="spSection" hidden>
               <div class="spCompleteNotice">
                 启用「完整替换模式」后，DeepSeek Harness 将用下方完整文本替代内置开场白、工具文字提示段与前/后缀（仍会正常传入工具 JSON Schema，并根据上方开关决定是否注入动态运行目录上下文）。
+                完整替换可能丢失内置的电脑操控指引；如需保留，建议使用标准拼装模式。
               </div>
               <div class="spFieldHead">
                 <div>
@@ -212,6 +213,10 @@
           <button type="button" class="wbSubTab" data-subtab="providers" data-active="true" aria-selected="true">
             <span>模型接入</span>
             <span id="tabBadgeProviders" class="tabBadge">1</span>
+          </button>
+          <button type="button" class="wbSubTab" data-subtab="computer-use" aria-selected="false">
+            <span>电脑操控</span>
+            <span class="experimentalBadge">实验性</span>
           </button>
           <button type="button" class="wbSubTab" data-subtab="search-loop" aria-selected="false">
             <span>检索与并发</span>
@@ -280,6 +285,95 @@
             </div>
             <textarea id="providersRawEditor" class="jsonEditor" spellcheck="false" aria-label="providers.json 源码编辑器"></textarea>
           </div>
+        </section>
+
+        <section id="panel-computer-use" class="wbSubPanel settingsGrid" aria-labelledby="computerUseTitle" aria-describedby="computerUseNotice" hidden>
+          <header class="settingsCardHead">
+            <div>
+              <h2 id="computerUseTitle">电脑操控 <span class="experimentalBadge">实验性</span></h2>
+              <p id="computerUseNotice">DSH CUA 和 Slipwing 在部分应用中可能响应缓慢、无法读取控件或发生误操作。请留意执行过程，必要时在聊天中点击「停止」。</p>
+            </div>
+          </header>
+          <article class="settingsCard">
+            <div class="settingsCardHead">
+              <div>
+                <h2>Windows 桌面 · DSH CUA</h2>
+                <p>更改从下一轮生效，不会中断当前操作。</p>
+              </div>
+              <span id="computerUseStatus" class="sourceChip" role="status">正在读取配置…</span>
+            </div>
+            <div class="settingsCardBody">
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label for="computerUseApps">Windows 应用</label>
+                  <p id="computerUseAppsHint">开启后对话可查找应用，经你确认后才能读取控件、截取窗口和操作应用。优先在后台执行。</p>
+                </div>
+                <div class="fieldControl"><button type="button" class="switch" role="switch" aria-checked="false" aria-describedby="computerUseAppsHint" id="computerUseApps" data-control-entry="cua-windows" disabled><span class="switchThumb"></span></button></div>
+              </div>
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label for="computerUseInput">允许申请系统鼠标和键盘</label>
+                  <p id="computerUseInputHint">请先启用 Windows 应用。申请系统键鼠仍需你单独确认。</p>
+                </div>
+                <div class="fieldControl"><button type="button" class="switch" role="switch" aria-checked="false" aria-describedby="computerUseInputHint" id="computerUseInput" disabled><span class="switchThumb"></span></button></div>
+              </div>
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label>窗口观察</label>
+                  <p id="computerUseVision" role="status"></p>
+                  <p>启用并授权后，按任务分步观察，不会持续录制桌面。窗口内容和截图可能保存在会话中并发送给所选模型。</p>
+                </div>
+                <button type="button" class="btn btn-mini" id="computerUseModel">模型接入</button>
+              </div>
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label>应用授权</label>
+                  <p>不新增永久授权。同一会话重启后仍可能沿用授权，关闭开关不会撤销授权。需要重新确认时请新建对话。</p>
+                </div>
+              </div>
+            </div>
+            <div class="settingsCardFoot">
+              <span class="footHint">完整替换系统提示词可能丢失内置的电脑操控指引。建议在「专家」中使用标准拼装模式。</span>
+            </div>
+          </article>
+          <article class="settingsCard">
+            <div class="settingsCardHead">
+              <div>
+                <h2>独立工具</h2>
+                <p>以下工具独立运行，不受 Windows 应用开关控制。</p>
+              </div>
+            </div>
+            <div class="settingsCardBody">
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label for="computerUseSlipwing">Slipwing · 后台操作 MCP</label>
+                  <p id="computerUseSlipwingHint">默认关闭。开启后可用 /slipwing 开头，只在本轮使用此工具。运行本机脚本前逐次确认，不沿用 DSH 的应用和键鼠授权。</p>
+                </div>
+                <div class="fieldControl"><button type="button" class="switch" role="switch" aria-checked="false" aria-describedby="computerUseSlipwingHint" id="computerUseSlipwing" data-control-entry="mcp-slipwing" disabled><span class="switchThumb"></span></button></div>
+              </div>
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label for="computerUseBrowser">Microsoft Edge · 隔离浏览器</label>
+                  <p id="computerUseBrowserHint">开启后由 Playwright 在后台打开网页，不使用个人浏览器的登录状态。</p>
+                </div>
+                <div class="fieldControl"><button type="button" class="switch" role="switch" aria-checked="false" aria-describedby="computerUseBrowserHint" id="computerUseBrowser" data-control-entry="mcp-browser" disabled><span class="switchThumb"></span></button></div>
+              </div>
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label>Google Chrome / Microsoft Edge · OpenCLI</label>
+                  <p>通过浏览器扩展连接已登录的网站，仅供支持的站点检索，不接管任意标签页。</p>
+                </div>
+                <button type="button" id="computerUseConnect" class="btn btn-mini">连接浏览器</button>
+              </div>
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label for="computerUseDocuments">Word、Excel 和 PowerPoint · 文件读取</label>
+                  <p id="computerUseDocumentsHint">通过文档 MCP 读取工作区文件，不是 Office 加载项。操作已打开的 Office 或 WPS 窗口需另行授权 Windows 应用。</p>
+                </div>
+                <div class="fieldControl"><button type="button" class="switch" role="switch" aria-checked="false" aria-describedby="computerUseDocumentsHint" id="computerUseDocuments" data-control-entry="mcp-documents" disabled><span class="switchThumb"></span></button></div>
+              </div>
+            </div>
+          </article>
         </section>
 
         <section id="panel-search-loop" class="wbSubPanel" hidden>

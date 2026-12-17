@@ -217,10 +217,18 @@ async function verifySkillsAndExpertsTabs(execute) {
       if (!targetPanel || targetPanel.hidden) return false;
     }
     tabs[0].click();
-    return tabs.length === 4;
-  })()`), '4 settings sub-tabs switch cleanly');
+    return tabs.length === 5;
+  })()`), '5 settings sub-tabs switch cleanly');
   assert.equal(subTabPanelsOk, true);
-  console.log('CatCake UI verified Skills (8 built-in + detail modal), Experts (4 presets), and Settings (4 sub-tabs).');
+  assert.equal(await execute(`(() => {
+    const computerUseTab = document.querySelector('[data-subtab="computer-use"]');
+    computerUseTab.click();
+    const notice = document.getElementById('computerUseNotice');
+    return computerUseTab.innerText.includes('实验性')
+      && document.getElementById('computerUseTitle').innerText.includes('实验性')
+      && notice.checkVisibility() && notice.innerText.includes('DSH CUA') && notice.innerText.includes('Slipwing');
+  })()`), true, 'experimental status is visible before and after opening computer use');
+  console.log('CatCake UI verified Skills (8 built-in + detail modal), Experts (4 presets), and Settings (5 sub-tabs).');
 }
 
 async function verifyLiveMcpDocumentsContent(execute, profileDirectory) {
