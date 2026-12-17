@@ -96,6 +96,8 @@ namespace CatCake
         private static extern void DeleteProcThreadAttributeList(IntPtr attributes);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr GetStdHandle(int standardHandle);
+        [DllImport("kernel32.dll", EntryPoint = "GetStartupInfoW")]
+        private static extern void GetStartupInfo(out StartupInfo startupInfo);
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool CreateProcess(string application, StringBuilder commandLine, IntPtr processAttributes,
             IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment, string workingDirectory,
@@ -148,6 +150,15 @@ namespace CatCake
                 startup.Startup.StandardInput = GetStdHandle(-10);
                 startup.Startup.StandardOutput = GetStdHandle(-11);
                 startup.Startup.StandardError = GetStdHandle(-12);
+                // libuv passes a child_process IPC pipe in the CRT descriptor table.
+                // Preserve it across the supervisor without changing job ownership.
+                if (Environment.GetEnvironmentVariable("NODE_CHANNEL_FD") == "3")
+                {
+                    StartupInfo supervisor;
+                    GetStartupInfo(out supervisor);
+                    startup.Startup.ReservedByteCount = supervisor.ReservedByteCount;
+                    startup.Startup.ReservedBytes = supervisor.ReservedBytes;
+                }
                 startup.AttributeList = attributes;
                 ProcessInformation child;
                 Check(CreateProcess(null, new StringBuilder(commandLine), IntPtr.Zero, IntPtr.Zero, true,

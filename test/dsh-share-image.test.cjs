@@ -7,6 +7,7 @@ const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { createRequire } = require('node:module');
+const { pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
@@ -195,6 +196,54 @@ async function runElectronRendererChecks() {
     },
   );
 
+  // Verify DOM link indexing behavior directly in dsh-share-card.html
+  const linkWin = new BrowserWindow({
+    width: SHARE_CARD_WIDTH,
+    height: 900,
+    show: false,
+    webPreferences: {
+      offscreen: true,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  let linkDomReport = null;
+  try {
+    await linkWin.loadURL(pathToFileURL(path.join(rendererDirectory, 'dsh-share-card.html')).href);
+    const payloadWithLinks = encodePayloadForEval({
+      question: { text: '先看 https://example.com/dup 再看细节' },
+      reply: {
+        text: [
+          '<think>隐藏思维链里的链接 [secret](https://secret.example/hidden) 不应列出</think>',
+          '重复链接升级标题：[官方说明](https://example.com/dup)，以及第二个链接 [架构文档](https://example.com/arch)。',
+        ].join('\n\n'),
+      },
+      meta: { modelName: 'TestModel', generatedAt: '2000-01-01 10:32' },
+    });
+    const payloadWithoutLinks = encodePayloadForEval({
+      reply: { text: '纯文本回复，没有任何链接。' },
+      meta: { modelName: 'TestModel', generatedAt: '2000-01-01 10:33' },
+    });
+    linkDomReport = await linkWin.webContents.executeJavaScript(`(async () => {
+      await window.renderShareCard(${payloadWithLinks});
+      const badges = Array.from(document.querySelectorAll('.share-link-ref')).map((el) => el.textContent);
+      const items = Array.from(document.querySelectorAll('.share-link-item')).map((el) => ({
+        num: el.querySelector('.share-link-num')?.textContent || '',
+        label: el.querySelector('.share-link-label')?.textContent || '',
+        url: el.querySelector('.share-link-url')?.textContent || '',
+      }));
+      const countText = document.querySelector('.share-links-count')?.textContent || '';
+
+      await window.renderShareCard(${payloadWithoutLinks});
+      const emptyLinksSectionExists = Boolean(document.querySelector('.share-links-section'));
+
+      return { badges, items, countText, emptyLinksSectionExists };
+    })()`, true);
+  } finally {
+    if (!linkWin.isDestroyed()) linkWin.destroy();
+  }
+
   process.stdout.write(JSON.stringify({
     rich: {
       width: richResult.width,
@@ -224,6 +273,7 @@ async function runElectronRendererChecks() {
       consoleErrors: tallResult.consoleErrors,
       empty: tallResult.image.isEmpty(),
     },
+    linkDomReport,
     networkRequests,
   }) + '\n');
 
@@ -341,6 +391,16 @@ if (process.versions.electron && process.argv.includes('--electron-runner')) {
       assert.equal(report.tall.empty, false);
       assert.ok(report.tall.cssHeight > 3000, `Expected tall cssHeight > 3000, got ${report.tall.cssHeight}`);
       assert.equal(report.tall.height, Math.round(report.tall.cssHeight * report.tall.scale));
+
+      assert.deepEqual(report.linkDomReport, {
+        badges: ['1', '1', '2'],
+        items: [
+          { num: '1', label: '官方说明', url: 'https://example.com/dup' },
+          { num: '2', label: '架构文档', url: 'https://example.com/arch' },
+        ],
+        countText: '共 2 条',
+        emptyLinksSectionExists: false,
+      });
     } finally {
       rmSync(profileDirectory, { recursive: true, force: true, maxRetries: 5 });
     }

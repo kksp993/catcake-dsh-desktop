@@ -2,17 +2,24 @@
   "name": "qwen4-agent-harness",
   "version": "1.0.0",
   "description": "Local Qwen4 inference and isolated Pi harness",
-  "scripts": {},
+  "scripts": {
+    "build:cua": "node prepare-cua.cjs",
+    "build:uia": "node prepare-uia.cjs"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "@deepseek-ai/dsh": "0.2.2-rc.5",
+    "@deepseek-ai/dsh": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-app-boot": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-cua-windows": "0.3.0-rc.3",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.3",
+    "@deepseek-ai/schemastery": "3.20.1",
     "@earendil-works/pi-coding-agent": "1.8.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@playwright/mcp": "0.0.86",
-    "dsh-union-search": "0.41.3",
+    "dsh-union-search": "0.41.81",
     "undici": "8.14.1"
   },
   "private": true,
@@ -20,6 +27,33 @@
     "minimatch": "11.0.11",
     "undici": "8.14.1",
     "fflate": "0.8.4",
-    "@modelcontextprotocol/client": "2.4.0"
+    "@modelcontextprotocol/client": "2.4.0",
+    "dsh-union-search": {
+      "@deepseek-ai/dsh-tools": "$@deepseek-ai/dsh",
+      "@deepseek-ai/dsh-settings": "$@deepseek-ai/dsh",
+      "@deepseek-ai/dsh-client-ui-commands": "$@deepseek-ai/dsh",
+      "@deepseek-ai/dsh-client-ui-renderer": "$@deepseek-ai/dsh",
+      "@deepseek-ai/dsh-client-ui-plugin-manager": "$@deepseek-ai/dsh"
+    },
+    "@deepseek-ai/dsh-cua-mcp": {
+      "@modelcontextprotocol/server": "$@modelcontextprotocol/client"
+    },
+    "@deepseek-ai/dsh-upstream-skills": {
+      "tar": "8.1.9"
+    },
+    "semver@7": "7.8.6"
+  },
+  "optionalDependencies": {
+    "catcake-cua-win32-x64": "file:catcake-cua-win32-x64-0.3.0-rc.3.tgz",
+    "catcake-uia-win32-x64": "file:catcake-uia-win32-x64-0.3.0-rc.3.tgz",
+    "node-win-x64": "24.24.0"
+  },
+  "devDependencies": {
+    "7zip-bin-full": "26.6.0",
+    "esbuild": "0.28.2",
+    "immer": "11.2.14",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zustand": "5.1.0"
   }
 }

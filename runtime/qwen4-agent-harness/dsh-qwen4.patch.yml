@@ -46,7 +46,7 @@
   config:
     provider: qwen4-local
     model: qwen4-local
-    reasoningEffort: !!js "process.env.DSH_REASONING_EFFORT || 'high'"
+    # Qwen's default effort lives on its provider above, not on unrelated model routes.
 
 # Explicit local-model policy scaled dynamically with DSH_CONTEXT_WINDOW (W in [16384, 262144])
 # and DSH_COMPACTION_THRESHOLD_RATIO (R in [0.40, 0.95], default 0.80 = 80%).

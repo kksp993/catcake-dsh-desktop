@@ -1,0 +1,11 @@
+<Project>
+  <!-- External binding for the two ControlViewWalker calls in rc.3 Accessibility.cs. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'CuaWindows'">
+    <Compile Include="$(MSBuildThisFileDirectory)ControlViewNavigation.cs" />
+    <Using Include="CatCake.ControlViewNavigation" Alias="TreeWalker" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The tag pins 11.0.0 (GHSA-jhxf-6qff-p2jg, GHSA-mr7c-36pq-2g89). -->
+    <PackageReference Update="System.Text.Json" Version="11.0.1" />
+  </ItemGroup>
+</Project>

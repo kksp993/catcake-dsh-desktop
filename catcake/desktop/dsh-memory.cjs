@@ -148,6 +148,27 @@ class MemoryStore {
       if (!result.changes) throw new Error('记忆已变更，请重新打开。');
     });
   }
+
+  removePendingByMessageIds(archiveKey, messageIds) {
+    if (!archiveKey || !Array.isArray(messageIds) || messageIds.length === 0) return 0;
+    const ids = messageIds.filter((id) => typeof id === 'string' && id);
+    if (ids.length === 0 || !fs.existsSync(this.filename)) return 0;
+    const { DatabaseSync } = require('node:sqlite');
+    const database = new DatabaseSync(this.filename);
+    try {
+      const hasTable = database.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'",
+      ).get();
+      if (!hasTable) return 0;
+      const placeholders = ids.map(() => '?').join(',');
+      const res = database.prepare(
+        `DELETE FROM memories WHERE archiveKey = ? AND pending = 1 AND messageId IN (${placeholders})`,
+      ).run(archiveKey, ...ids);
+      return Number(res.changes) || 0;
+    } finally {
+      database.close();
+    }
+  }
 }
 
 function buildMemoryContext(matches) {

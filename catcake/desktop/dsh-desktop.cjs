@@ -53,8 +53,11 @@ const chatUrl = pathToFileURL(path.join(rendererDirectory, 'dsh-chat.html')).hre
 const toolsUrl = pathToFileURL(path.join(rendererDirectory, 'dsh-tools.html')).href;
 const petUrl = pathToFileURL(path.join(rendererDirectory, 'index.html')).href;
 const harnessDirectory = path.resolve(__dirname, '..', '..', 'runtime', 'qwen4-agent-harness');
+const projectNode = path.join(harnessDirectory, 'node_modules', 'node-win-x64', 'bin', 'node.exe');
+const dshNodeExecutable = process.env.DSH_DESKTOP_NODE || (fs.existsSync(projectNode) ? projectNode : 'node.exe');
 let providersStore;
 let runner;
+let chatPreview;
 let mobileBridge;
 let questionBridge;
 let toolsService;
@@ -178,21 +181,28 @@ function openChat() {
     backgroundColor: '#f8faf7', show: false,
     icon: require('./main.js').getAppIcon?.(),
     webPreferences: {
-      preload: path.join(__dirname, 'dsh-chat-preload.cjs'),
+      preload: chatPreview?.preload || path.join(__dirname, 'dsh-chat-preload.cjs'),
       contextIsolation: true, nodeIntegration: false, sandbox: true,
     },
   });
+  require('./main.js').bindPetToChat(chatWindow);
   chatWindow.once('ready-to-show', () => {
     if (!require('./main.js').isMinimizedToTray() && !quitting && !shutdownPending) chatWindow.show();
   });
   chatWindow.on('close', (event) => {
     if (!quitting) { event.preventDefault(); chatWindow.hide(); }
   });
+  chatPreview?.bindWindow(chatWindow);
   chatWindow.loadURL(chatUrl);
 }
 
+function isChatSender(event) {
+  return chatWindow && !chatWindow.isDestroyed() && event.sender === chatWindow.webContents &&
+    event.senderFrame === event.sender.mainFrame && event.senderFrame?.url === chatUrl;
+}
+
 function authorizeChat(event) {
-  if (!chatWindow || event.sender !== chatWindow.webContents || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== chatUrl) {
+  if (!isChatSender(event)) {
     throw new Error('Only the local chat window can control DSH.');
   }
 }
@@ -310,7 +320,7 @@ function openSafeExternal(url) {
   return shell.openExternal(parsed.toString());
 }
 
-const { approveTool, approveVideo } = createDesktopApprovals({
+const { approveTool, approveVideo, approveComputerUse } = createDesktopApprovals({
   getWindow: () => chatWindow,
   isStopping: () => quitting || shutdownPending,
   setPending: pending => mobileBridge?.setDesktopApprovalPending(pending),
@@ -737,10 +747,15 @@ function currentToolServiceOptions() {
 }
 
 function broadcastChatState(state) {
+  chatPreview?.sync();
   if (chatWindow && !chatWindow.isDestroyed()) chatWindow.webContents.send('dsh:state', chatState(state));
 }
 
 function initializeDesktop() {
+  app.on('child-process-gone', (_event, details) => {
+    if (details.type === 'GPU') chatPreview?.resetGpu();
+  });
+
   app.on('second-instance', () => {
     // A duplicate can arrive while the first instance is still starting.
     void app.whenReady().then(() => {
@@ -753,9 +768,23 @@ function initializeDesktop() {
   ipcMain.on('dsh:open-chat', (event) => {
     if (event.senderFrame === event.sender.mainFrame && event.senderFrame.url === petUrl) openChat();
   });
+  ipcMain.on('dsh:pet-bounds', (event, bounds) => {
+    if (isChatSender(event)) require('./main.js').layoutSidebarPet(bounds);
+  });
+  ipcMain.on('dsh:pet-interact', (event) => {
+    if (isChatSender(event)) require('./main.js').interactWithSidebarPet();
+  });
+  // Tool detail can contain a query or file path. Only send the phase and a live enum.
+  const petState = (state, searchCue) => {
+    const status = { phase: state?.phase || 'idle', busy: !!state?.busy };
+    if (status.busy && ['dsh.search', 'dsh.uncertain', 'dsh.search-error'].includes(searchCue)) {
+      status.searchCue = searchCue;
+    }
+    return status;
+  };
   ipcMain.handle('dsh:pet-state', (event) => {
     if (event.senderFrame.url !== petUrl) throw new Error('Pet window required');
-    return { phase: runner?.state.phase || 'idle', detail: runner?.state.detail || 'Ready' };
+    return petState(runner?.snapshot());
   });
   for (const [channel, handler] of Object.entries({
     'dsh:snapshot': () => chatState(),
@@ -831,6 +860,36 @@ function initializeDesktop() {
       return {
         ...res,
         snapshot: res?.snapshot ? chatState(res.snapshot) : res?.snapshot,
+      };
+    },
+    'dsh:inspect-recall': (payload) => runner.inspectRecall(payload),
+    'dsh:recall-conversation': async (payload) => {
+      const res = await runner.recallConversation(payload);
+      let stagedAttachments = [];
+      if (res?.recalled?.restoreDraft && Array.isArray(res.recalled.attachments) && res.recalled.attachments.length > 0) {
+        const workspaceDir = runner.resolveWorkspaceForArchiveKey(res.recalled.archiveKey);
+        if (workspaceDir) {
+          const restagePaths = [];
+          for (const att of res.recalled.attachments) {
+            if (!att?.relativePath) continue;
+            const file = resolveWorkspaceFile(workspaceDir, att.relativePath);
+            if (file?.fullPath) restagePaths.push(file.fullPath);
+          }
+          const availableSlots = Math.max(0, MAX_ATTACHMENTS_PER_MESSAGE - pendingAttachments.size);
+          if (restagePaths.length > 0 && availableSlots > 0) {
+            try {
+              stagedAttachments = stageAttachmentPayload({ paths: restagePaths.slice(0, availableSlots) });
+            } catch { /* ignore non-fatal restage errors */ }
+          }
+        }
+      }
+      return {
+        ...res,
+        recalled: {
+          ...res.recalled,
+          stagedAttachments,
+        },
+        snapshot: res?.snapshot ? chatState(res.snapshot) : chatState(),
       };
     },
     'dsh:open-conversation-folder': async (conversationId) => {
@@ -1280,7 +1339,7 @@ function initializeDesktop() {
     toolsService = new DshToolsService({
       getModelIdleUnloadMinutes: getCurrentModelIdleUnloadMinutes,
       harnessDirectory,
-      nodeExecutable: process.env.DSH_DESKTOP_NODE || 'node.exe',
+      nodeExecutable: dshNodeExecutable,
       dataDirectory,
     });
     qqMiddleware = new QqMiddleware({
@@ -1329,7 +1388,7 @@ function initializeDesktop() {
     runner = new DshRunner({
       harnessDirectory,
       workspaceDirectory,
-      nodeExecutable: process.env.DSH_DESKTOP_NODE || 'node.exe',
+      nodeExecutable: dshNodeExecutable,
       dataDirectory,
       providersStore,
       searchAuthStore,
@@ -1343,7 +1402,8 @@ function initializeDesktop() {
         recall: run.recall,
         qqQuery: run.qqQuery,
         videoOnly: run.videoOnly,
-        videoRoute: run.qqQuery ? undefined : createVideoRoute(async (parameters, signal) => {
+        slipwingOnly: run.slipwingOnly,
+        videoRoute: run.qqQuery || run.slipwingOnly ? undefined : createVideoRoute(async (parameters, signal) => {
           if (!modelService) throw new Error('请通过猫糕托管模式启动');
           const job = prepareVideoJob(parameters);
           await Promise.all([assertPortAvailable(), assertVideoProbeAvailable(signal)]);
@@ -1363,16 +1423,23 @@ function initializeDesktop() {
           run.traceVideo?.(phase);
           if (phase === 'approval_requested') runner.publishVideoProgress(run, '等待桌面确认…');
         }, prompt),
-        hasActiveSearchAuth: !run.qqQuery && Object.keys(searchAuthStore.environmentForDsh()).length > 0,
-        platformBackends: run.qqQuery ? undefined : connectorHub.sessions.platformBackends(),
+        hasActiveSearchAuth: !run.qqQuery && !run.slipwingOnly && Object.keys(searchAuthStore.environmentForDsh()).length > 0,
+        platformBackends: run.qqQuery || run.slipwingOnly ? undefined : connectorHub.sessions.platformBackends(),
       }),
       questionBridge: bridgeInfo,
+      approveComputerUse,
       maxSearchQueries: require('./main.js').getMaxSearchQueries?.(),
       maxLocalConcurrency: require('./main.js').getMaxLocalConcurrency?.(),
       compactionRatio: initRatio,
       reasoningEffort: activeSelection?.reasoningEffort,
       contextWindow: activeSelection?.contextWindow,
     });
+    try {
+      const { createChatPreview } = require('./dsh-computer-use.cjs');
+      chatPreview = createChatPreview({ harnessDirectory, runner, ipcMain, isChatSender, chatUrl });
+    } catch (error) {
+      console.warn('[dsh-computer-use] Chat preview initialization failed:', error?.message || error);
+    }
     mobileBridge = new MobileBridge({
       runner,
       sendAction: sendChatMessage,
@@ -1434,16 +1501,11 @@ function initializeDesktop() {
     runner.on('live-answer', (answer) => {
       if (chatWindow && !chatWindow.isDestroyed()) chatWindow.webContents.send('dsh:live-answer', answer);
     });
-    runner.on('state', (state) => {
+    runner.on('state', (state, searchCue) => {
       if (state.deletedCurrent) pendingAttachments.clear();
       broadcastChatState(state);
-      require('./main.js').setEdgePetPhase?.(state.phase);
-      for (const window of BrowserWindow.getAllWindows()) {
-        if (window.webContents.getURL() === petUrl) {
-          // Never expose prompt text, thinking traces or full tool results to the pet.
-          window.webContents.send('dsh:pet-state', { phase: state.phase, detail: state.detail });
-        }
-      }
+      // Only the status projection goes to the pet, regardless of which window hosts it.
+      require('./main.js').updatePetState(petState(state, searchCue));
       const shouldFlash = ['completed', 'error'].includes(state.phase) &&
         chatWindow && !chatWindow.isDestroyed() && !chatWindow.isFocused() &&
         !require('./main.js').isMinimizedToTray();

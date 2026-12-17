@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld('api', {
   setShape: (r) => ipcRenderer.invoke('win:shape', r),
   selectCake: (id) => ipcRenderer.send('cake:selected', id),
   onCakeChanged: (cb) => ipcRenderer.on('cake:changed', (_e, id) => cb(id)),
+  onPetVisible: (callback) => ipcRenderer.on('pet:visible', (_event, visible, inSidebar) => callback(visible, inSidebar)),
+  onPetInteract: (callback) => ipcRenderer.on('pet:interact', () => callback()),
   onRenderTrayIcons: (cb) => ipcRenderer.on('tray:render-icons', (_e, appearance) => cb(appearance)),
   sendTrayIcons: (payload) => ipcRenderer.send('tray:icons', payload),
   previewAnim: (name) => ipcRenderer.send('anim:preview', name),

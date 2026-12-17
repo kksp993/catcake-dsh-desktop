@@ -231,6 +231,85 @@ async function verifySkillsAndExpertsTabs(execute) {
   console.log('CatCake UI verified Skills (8 built-in + detail modal), Experts (4 presets), and Settings (5 sub-tabs).');
 }
 
+async function verifyComputerUseSettings(execute) {
+  await execute(`document.querySelector('[data-subtab="computer-use"]').click()`);
+  const expectSwitch = (controlId, enabled, disabled = false) => waitFor(() => execute(`(() => {
+    const control = document.getElementById('${controlId}');
+    return document.getElementById('panel-computer-use').getAttribute('aria-busy') === 'false'
+      && !document.getElementById('refreshBtn').disabled
+      && control.getAttribute('aria-checked') === '${enabled}' && control.disabled === ${disabled};
+  })()`), `${controlId}: checked=${enabled}, disabled=${disabled}`);
+  await expectSwitch('computerUseApps', true);
+  await expectSwitch('computerUseBrowser', true);
+  await expectSwitch('computerUseDocuments', true);
+  await expectSwitch('computerUseInput', true);
+  const slipwingInstalled = existsSync(path.resolve(desktopDirectory, '../../runtime/qwen4-agent-harness/slipwing/node_modules/slipwing/package.json'));
+  await expectSwitch('computerUseSlipwing', false, !slipwingInstalled);
+  if (slipwingInstalled) {
+    await execute(`document.getElementById('computerUseSlipwing').click()`);
+    await expectSwitch('computerUseSlipwing', true);
+    await expectSwitch('computerUseApps', true);
+    await execute(`document.getElementById('computerUseSlipwing').click()`);
+    await expectSwitch('computerUseSlipwing', false);
+  }
+  assert.equal(await execute(`(() => {
+    const controls = [...document.querySelectorAll('#panel-computer-use [role="switch"]')];
+    return controls.length === 5 && controls.every(control => control.labels[0]?.textContent.trim()
+      && document.getElementById(control.getAttribute('aria-describedby'))?.textContent.trim());
+  })()`), true, 'every computer-use switch has a label and description');
+  assert.match(await execute(`document.getElementById('computerUseVision').textContent`),
+    /配置声明支持图像输入.*未实测|配置未声明支持图像输入/);
+  assert.match(await execute(`document.getElementById('panel-computer-use').innerText`), /完整替换系统提示词.*可能丢失.*电脑操控指引/);
+
+  // Supersede a real read without starting another refresh to release its lock.
+  await execute(`(async () => {
+    const pending = reloadInventory();
+    uiState.inventorySeq++;
+    await pending;
+  })()`);
+  await expectSwitch('computerUseApps', true);
+  assert.equal(await execute(`(() => {
+    const apps = document.getElementById('computerUseApps');
+    apps.click();
+    apps.click();
+    return apps.disabled && document.getElementById('refreshBtn').disabled
+      && document.getElementById('panel-computer-use').getAttribute('aria-busy') === 'true';
+  })()`), true, 'saving blocks repeated submissions');
+  await expectSwitch('computerUseApps', false);
+  await expectSwitch('computerUseInput', false, true);
+  await expectSwitch('computerUseBrowser', true);
+  await expectSwitch('computerUseDocuments', true);
+  assert.match(await execute(`document.getElementById('computerUseVision').textContent`), /已关闭.*无法.*截取窗口/);
+  assert.doesNotMatch(await execute(`document.getElementById('computerUseInputHint').textContent`), /仍可用/);
+
+  await execute(`(() => {
+    document.querySelector('[data-subtab="inventory"]').click();
+    const search = document.getElementById('searchInput');
+    search.value = 'cua-windows';
+    search.dispatchEvent(new Event('input'));
+    const card = '#groupsContainer [data-entry-id="cua-windows"]';
+    document.querySelector(card + ' .cardSummary[aria-expanded="false"]')?.click();
+    document.querySelector(card + ' .cardActions .btn-danger-soft').click();
+    document.getElementById('clearSearchBtn').click();
+    document.querySelector('[data-subtab="computer-use"]').click();
+  })()`);
+  await expectSwitch('computerUseApps', true);
+  await expectSwitch('computerUseInput', true);
+  await execute(`document.getElementById('computerUseInput').click()`);
+  await expectSwitch('computerUseInput', false);
+  await execute(`document.getElementById('computerUseApps').click()`);
+  await expectSwitch('computerUseApps', false);
+  await expectSwitch('computerUseInput', false, true);
+  await execute(`document.getElementById('computerUseApps').click()`);
+  await expectSwitch('computerUseInput', false);
+  await execute(`document.getElementById('computerUseInput').click()`);
+  await expectSwitch('computerUseInput', true);
+  await execute(`document.getElementById('computerUseConnect').click()`);
+  await waitFor(() => execute(`document.getElementById('connectorModal').open && !!document.querySelector('[data-login-method="browser-all"]')`), 'OpenCLI from computer use');
+  await execute(`document.getElementById('connectorModalClose').click()`);
+  console.log('Verified Windows CUA and input switches plus the OpenCLI connector entry.');
+}
+
 async function verifyLiveMcpDocumentsContent(execute, profileDirectory) {
   await execute(`document.getElementById('tab-connectors').click()`);
   await waitFor(() => execute(`!document.getElementById('panel-connectors').hidden`), 'connectors tab visible');
@@ -376,6 +455,7 @@ async function verifyAuthUi(profileDirectory) {
   }
 
   await verifySkillsAndExpertsTabs(execute);
+  if (process.platform === 'win32' && process.arch === 'x64') await verifyComputerUseSettings(execute);
   await verifyLiveMcpDocumentsContent(execute, profileDirectory);
   assert.deepEqual(cspViolations, [], `CSP violations: ${cspViolations.join('; ')}`);
   assert.equal(await chat.webContents.executeJavaScript('document.getElementById("quitApp").textContent.trim()'), '完全关闭');

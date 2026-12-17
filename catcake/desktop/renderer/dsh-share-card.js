@@ -1,6 +1,8 @@
 (() => {
   'use strict';
 
+  const MAX_SHARE_LINKS = 24;
+
   function quoteRoleLabel(role) {
     if (role === 'user') return '你的消息';
     if (role === 'error') return '异常提示';
@@ -266,6 +268,169 @@
     return section;
   }
 
+  function extractSafeHttpUrl(link) {
+    const raw = String(link?.dataset?.mdUrl || link?.getAttribute?.('href') || '').trim();
+    if (!raw) return '';
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      return parsed.toString();
+    } catch {
+      return '';
+    }
+  }
+
+  function extractShareLinkLabel(link, url) {
+    const text = String(link?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (link?.classList?.contains('md-img-ref')) {
+      const alt = text.replace(/^🖼\s*/, '').trim();
+      return alt ? `图片 · ${alt}` : '外部图片';
+    }
+    if (!text) return '';
+    if (link?.dataset?.mdAutolink === '1') return '';
+    if (text === url || text === url.replace(/\/$/, '')) return '';
+    return text;
+  }
+
+  function collectAndAnnotateLinks(card) {
+    const links = card.querySelectorAll(
+      '.share-question .user-text a.md-link, .share-reply .md-body a.md-link, .share-reply .md-body a.md-img-ref',
+    );
+    const byUrl = new Map();
+    const entries = [];
+    let overflowCount = 0;
+
+    for (const link of links) {
+      const thinkDetails = link.closest('details.md-think');
+      if (thinkDetails && !thinkDetails.open) continue;
+
+      const url = extractSafeHttpUrl(link);
+      if (!url) continue;
+
+      const label = extractShareLinkLabel(link, url);
+      let entry = byUrl.get(url);
+      if (!entry) {
+        if (entries.length >= MAX_SHARE_LINKS) {
+          overflowCount += 1;
+          byUrl.set(url, { overflow: true });
+          continue;
+        }
+        entry = {
+          index: entries.length + 1,
+          url,
+          label,
+        };
+        byUrl.set(url, entry);
+        entries.push(entry);
+      } else if (entry.overflow) {
+        continue;
+      } else if (!entry.label && label) {
+        entry.label = label;
+      }
+
+      link.classList.add('has-share-ref');
+      const refBadge = document.createElement('sup');
+      refBadge.className = 'share-link-ref';
+      refBadge.textContent = String(entry.index);
+      link.after(refBadge);
+    }
+
+    return { entries, overflowCount };
+  }
+
+  function createLinkIconSvg() {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.6');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+
+    const p1 = document.createElementNS(ns, 'path');
+    p1.setAttribute('d', 'M6.8 9.2a3.2 3.2 0 0 0 4.5 0l2.1-2.1a3.2 3.2 0 0 0-4.5-4.5L7.7 3.8');
+    const p2 = document.createElementNS(ns, 'path');
+    p2.setAttribute('d', 'M9.2 6.8a3.2 3.2 0 0 0-4.5 0L2.6 8.9a3.2 3.2 0 0 0 4.5 4.5l1.2-1.2');
+    svg.append(p1, p2);
+    return svg;
+  }
+
+  function buildLinksSection(entries, overflowCount) {
+    const section = document.createElement('section');
+    section.className = 'share-links-section';
+    section.setAttribute('aria-label', '文内链接索引');
+
+    const head = document.createElement('div');
+    head.className = 'share-links-head';
+
+    const headLeft = document.createElement('div');
+    headLeft.className = 'share-links-head-left';
+
+    const icon = document.createElement('span');
+    icon.className = 'share-links-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.append(createLinkIconSvg());
+
+    const title = document.createElement('span');
+    title.className = 'share-links-title';
+    title.textContent = '文内链接';
+
+    const count = document.createElement('span');
+    count.className = 'share-links-count';
+    count.textContent = `共 ${entries.length + overflowCount} 条`;
+
+    headLeft.append(icon, title, count);
+
+    const hint = document.createElement('span');
+    hint.className = 'share-links-hint';
+    hint.textContent = '长按图片或识图即可提取链接';
+
+    head.append(headLeft, hint);
+    section.append(head);
+
+    const list = document.createElement('ol');
+    list.className = 'share-links-list';
+
+    for (const entry of entries) {
+      const item = document.createElement('li');
+      item.className = 'share-link-item';
+
+      const num = document.createElement('span');
+      num.className = 'share-link-num';
+      num.textContent = String(entry.index);
+
+      const body = document.createElement('div');
+      body.className = 'share-link-body';
+
+      if (entry.label) {
+        const labelEl = document.createElement('div');
+        labelEl.className = 'share-link-label';
+        labelEl.textContent = entry.label;
+        body.append(labelEl);
+      }
+
+      const urlEl = document.createElement('div');
+      urlEl.className = 'share-link-url';
+      urlEl.textContent = entry.url;
+      body.append(urlEl);
+
+      item.append(num, body);
+      list.append(item);
+    }
+
+    section.append(list);
+
+    if (overflowCount > 0) {
+      const overflowNote = document.createElement('div');
+      overflowNote.className = 'share-links-overflow';
+      overflowNote.textContent = `另有 ${overflowCount} 条链接未全部列出，完整内容请点击「复制」获取`;
+      section.append(overflowNote);
+    }
+
+    return section;
+  }
+
   function buildFooter(payload) {
     const footer = document.createElement('footer');
     footer.className = 'share-footer';
@@ -324,6 +489,13 @@
     }
 
     card.append(buildReplySection(payload?.reply || {}));
+
+    const { entries: shareLinks, overflowCount } = collectAndAnnotateLinks(card);
+    if (shareLinks.length > 0) {
+      card.classList.add('has-share-links');
+      card.append(buildLinksSection(shareLinks, overflowCount));
+    }
+
     card.append(buildFooter(payload));
 
     stage.replaceChildren(card);

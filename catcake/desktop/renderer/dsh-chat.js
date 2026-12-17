@@ -170,7 +170,7 @@ function renderProgressMetrics(state, { isLive = false } = {}) {
 const elements = Object.fromEntries([
   'brandCake', 'brandName', 'brandSub',
   'messages', 'questionCard', 'prompt', 'send', 'stop', 'newConversation', 'minimizeToTray', 'restartApp', 'quitApp',
-  'sidebarPetBtn', 'sidebarPetStage', 'sidebarPetGlow', 'sidebarPetImg', 'sidebarPetSpeech', 'sidebarPetCaption',
+  'sidebarPetBtn', 'sidebarPetStage', 'sidebarPetSpeech', 'sidebarPetCaption',
   'historyTitle', 'historyCount', 'historyList', 'attachments', 'attachFiles',
   'phase', 'session', 'workspace', 'liveThinking', 'preview', 'error', 'composer', 'progressTitle',
   'progressSummary', 'progressMetrics', 'metricTpsChip', 'metricTpsDot', 'metricTpsValue', 'metricTpsUnit',
@@ -190,6 +190,7 @@ const elements = Object.fromEntries([
   'quotedReferences', 'quotedSnippets', 'selectionQuotePopover', 'selectionAskCatcakeBtn', 'selectionCopyBtn',
   'historyContextMenu', 'ctxQuoteBtn', 'ctxOpenFolderBtn', 'ctxDeleteBtn',
   'confirmDeleteModal', 'deleteTargetSummary', 'deleteFolderBox', 'deleteFolderInfo', 'deleteWorkspaceCheck', 'deleteCancelBtn', 'deleteConfirmBtn',
+  'confirmRecallModal', 'recallModalTitle', 'recallTargetSummary', 'recallDetailBox', 'recallCancelBtn', 'recallConfirmBtn',
   'cleanupModal', 'cleanupSummaryText', 'cleanupFolderList', 'cleanupRefreshBtn', 'cleanupCancelBtn', 'cleanupConfirmBtn',
   'systemPromptModal', 'chatSpModeBadge', 'chatSpOpenDshTabBtn', 'chatSpModePersonaBtn', 'chatSpModeCompleteBtn',
   'chatSpIncludeIdentity', 'chatSpIncludeRuntime', 'chatSpPersonaPane', 'chatSpCompletePane',
@@ -233,6 +234,8 @@ let selectionPopoverTimer = null;
 let contextMenuTarget = null;
 let contextMenuMoreBtn = null;
 let pendingDeleteConversation = null;
+let pendingRecallTarget = null;
+let recalling = false;
 let cleanupScanResult = null;
 let chatSystemPromptState = null;
 let chatSystemPromptMode = 'persona';
@@ -1012,6 +1015,134 @@ function closeDeleteModal() {
   elements.confirmDeleteModal.hidden = true;
 }
 
+function closeRecallModal() {
+  if (recalling) return;
+  pendingRecallTarget = null;
+  if (elements.confirmRecallModal) elements.confirmRecallModal.hidden = true;
+}
+
+function appendRecallNote(container, text, tone = '') {
+  const note = document.createElement('div');
+  note.className = tone ? `recall-note ${tone}` : 'recall-note';
+  note.textContent = text;
+  container.append(note);
+}
+
+async function openRecallModal(messageId) {
+  if (!messageId || !window.dshChat?.inspectRecall || recalling || selecting) return;
+  elements.error.hidden = true;
+  try {
+    const info = await window.dshChat.inspectRecall({
+      archiveKey: renderedArchiveKey,
+      messageId,
+    });
+    pendingRecallTarget = info;
+    elements.recallModalTitle.textContent = info.busyRunning ? '停止任务并撤回对话' : '确认撤回对话';
+    const previewSource = String(info.promptText || '').replace(/\s+/g, ' ').trim();
+    const preview = previewSource.length > 72 ? `${previewSource.slice(0, 72)}…` : (previewSource || '（无文本提问）');
+    const turnScope = info.recalledTurnsCount > 1
+      ? `将撤回本轮及后续共 ${info.recalledTurnsCount} 轮对话（${info.recalledMessageCount} 条消息），起点提问：「${preview}」。`
+      : `将撤回本轮对话，提问：「${preview}」。`;
+    const sessionScope = info.isFirstTurn
+      ? '撤回后将清空当前对话记录并重置 DSH 会话。'
+      : '模型上下文将同步回溯到本轮发送之前（已保留更早对话记忆）。';
+    elements.recallTargetSummary.textContent = `${turnScope}${sessionScope}`;
+
+    const box = elements.recallDetailBox;
+    box.replaceChildren();
+    if (info.busyRunning) {
+      appendRecallNote(box, '⚡ 当前对话仍在执行中：确认后将先安全停止 DSH 任务与子工具，再执行撤回。', 'warn');
+    }
+    if (info.hasTools) {
+      appendRecallNote(
+        box,
+        `⚠️ 被撤回轮次中包含 ${info.toolCount} 次工具执行：撤回会回滚聊天记录与模型上下文，但已发生的文件修改、命令或网络操作不会自动撤销。`,
+        'warn',
+      );
+    } else {
+      appendRecallNote(box, '✓ 被撤回轮次未触发工具调用；撤回将同步回滚聊天记录与 DSH 模型上下文。', 'info');
+    }
+    if (Array.isArray(info.attachments) && info.attachments.length > 0) {
+      appendRecallNote(
+        box,
+        `📎 原提问附带的 ${info.attachments.length} 个文件保留在对话工作区中，确认撤回后会尝试重新添加到输入框。`,
+        'muted',
+      );
+    }
+    const hasUnsentDraft = Boolean(
+      elements.prompt.value.trim()
+      || pendingQuotes.length > 0
+      || pendingReferences.length > 0
+      || pendingAttachments.length > 0,
+    );
+    if (hasUnsentDraft && !info.privateQq) {
+      appendRecallNote(
+        box,
+        '确认撤回后，原提问将替换输入框中的草稿。如需保留草稿，请先取消并另行保存。',
+        'muted',
+      );
+    }
+    box.hidden = box.childElementCount === 0;
+
+    elements.recallCancelBtn.disabled = false;
+    elements.recallConfirmBtn.disabled = false;
+    elements.confirmRecallModal.hidden = false;
+    elements.recallConfirmBtn.focus();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function executeRecall() {
+  if (!pendingRecallTarget || recalling) return;
+  const target = pendingRecallTarget;
+  recalling = true;
+  elements.recallCancelBtn.disabled = true;
+  elements.recallConfirmBtn.disabled = true;
+  elements.error.hidden = true;
+  try {
+    const res = await window.dshChat.recallConversation({
+      archiveKey: target.archiveKey,
+      messageId: target.targetUserMessageId,
+      restoreDraft: true,
+    });
+    pendingRecallTarget = null;
+    recalling = false;
+    elements.confirmRecallModal.hidden = true;
+    if (res?.snapshot) render(res.snapshot);
+    if (!target.privateQq && res?.recalled?.restoreDraft && res.recalled.archiveKey === renderedArchiveKey) {
+      const recalled = res.recalled;
+      elements.prompt.value = recalled.promptText || '';
+      pendingQuotes = Array.isArray(recalled.quotes) ? recalled.quotes : [];
+      pendingReferences = Array.isArray(recalled.references) ? recalled.references : [];
+      if (Array.isArray(recalled.stagedAttachments) && recalled.stagedAttachments.length > 0) {
+        const seenIds = new Set(pendingAttachments.map((item) => item.id));
+        const nextAttachments = [...pendingAttachments];
+        for (const item of recalled.stagedAttachments) {
+          if (item?.id && !seenIds.has(item.id)) {
+            seenIds.add(item.id);
+            nextAttachments.push(item);
+          }
+        }
+        pendingAttachments = nextAttachments;
+      }
+      renderPendingQuotes();
+      renderPendingReferences();
+      renderPendingAttachments();
+      saveDraftPromptForCurrent();
+      elements.prompt.focus();
+      const len = elements.prompt.value.length;
+      elements.prompt.setSelectionRange(len, len);
+    }
+  } catch (error) {
+    recalling = false;
+    elements.recallCancelBtn.disabled = false;
+    elements.recallConfirmBtn.disabled = false;
+    closeRecallModal();
+    showError(error);
+  }
+}
+
 function discardDeletedConversationDrafts({ deletedId, deletedCurrent, archiveKey }) {
   draftPromptsByArchiveKey.delete(deletedId);
   draftRefsByArchiveKey.delete(deletedId);
@@ -1285,7 +1416,20 @@ function createMessageHead(message, labelText, options = {}) {
   }
   head.append(left);
 
-  if (message.role === 'assistant' || message.role === 'error') {
+  if (message.role === 'user' && message.id && typeof window.dshChat?.inspectRecall === 'function') {
+    const actions = document.createElement('div');
+    actions.className = 'message-head-actions';
+    const recallBtn = document.createElement('button');
+    recallBtn.type = 'button';
+    recallBtn.className = 'msg-copy-btn msg-recall-btn';
+    recallBtn.textContent = '撤回';
+    recallBtn.title = '撤回此条提问及后续回复，并回滚模型上下文';
+    recallBtn.addEventListener('click', () => {
+      void openRecallModal(message.id);
+    });
+    actions.append(recallBtn);
+    head.append(actions);
+  } else if (message.role === 'assistant' || message.role === 'error') {
     const actions = document.createElement('div');
     actions.className = 'message-head-actions';
 
@@ -1345,6 +1489,19 @@ function renderMessageContent(role, text, extraOptions = {}) {
   return content;
 }
 
+let controlReadClock;
+
+// Progress is local to the visible tool. Never poll the runner or refresh the
+// entire conversation just to show elapsed time.
+function showControlReadElapsed(summary, startedAt) {
+  const updateElapsed = () => {
+    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    summary.textContent = elapsedSeconds ? `正在读取控件 · 已等待 ${elapsedSeconds} 秒` : '正在读取控件';
+  };
+  updateElapsed();
+  controlReadClock = setInterval(updateElapsed, 1000);
+}
+
 let videoClock;
 
 function updateVideoProgress(messages, viewingBusy) {
@@ -1397,6 +1554,18 @@ function buildToolTimeline(toolMessages, isActiveGroup) {
       ? ` · ${(latestStep.durationMs / 1000).toFixed(1)}s`
       : '';
     summaryLatest.textContent = `${latestStep.displayText || latestStep.text || latestStep.tool}${latestStep.status === 'running' ? '' : durText}`;
+    const latestMessage = toolMessages.at(-1);
+    if (latestMessage.tool === 'cua_run_code' && latestMessage.toolTarget) {
+      const lastAction = latestMessage.toolTarget.split(' → ').at(-1);
+      if (isActiveGroup && latestMessage.status === 'running' && Number.isSafeInteger(latestMessage.controlReadStartedAt)) {
+        showControlReadElapsed(summaryLatest, latestMessage.controlReadStartedAt);
+      } else if (latestMessage.status === 'running') {
+        summaryLatest.textContent = `电脑操作 · ${lastAction}`;
+      } else if (latestMessage.status === 'completed' && lastAction.startsWith('读取控件')) {
+        const totalTime = latestStep.durationMs >= 1000 ? ` · 整段 ${(latestStep.durationMs / 1000).toFixed(1)}s` : '';
+        summaryLatest.textContent = `已完成 · ${lastAction}${totalTime}`;
+      }
+    }
   }
   summary.append(summaryLeft, summaryLatest);
 
@@ -1517,20 +1686,7 @@ function applyAppearance(appearance) {
   elements.brandCake.alt = cakeName;
   elements.brandName.textContent = cakeName;
   elements.brandSub.textContent = 'CATCAKE DSH';
-  if (elements.sidebarPetImg) {
-    if (elements.sidebarPetImg.dataset.target !== paths.primary) {
-      elements.sidebarPetImg.dataset.target = paths.primary;
-      elements.sidebarPetImg.onerror = () => {
-        elements.sidebarPetImg.onerror = () => {
-          elements.sidebarPetImg.onerror = null;
-          elements.sidebarPetImg.src = paths.finalFallback;
-        };
-        elements.sidebarPetImg.src = paths.fallback;
-      };
-      elements.sidebarPetImg.src = paths.primary;
-    }
-    elements.sidebarPetImg.alt = cakeName;
-  }
+  elements.sidebarPetCaption.textContent = `点我互动 · ${cakeName}`;
 
   const theme = appearance.theme || window.catTheme?.resolveTheme({ cake, glowColor });
   if (theme) window.catTheme?.applyTheme(theme);
@@ -2121,7 +2277,10 @@ function render(state) {
   renderHistory(state);
   const currentArchiveKey = state.archiveKey || '';
   const switchedConversation = currentArchiveKey !== renderedArchiveKey;
-  const signature = `${currentArchiveKey}|${viewingBusy ? 1 : 0}|${state.messages.map((message) => `${message.id}:${message.status || ''}:${(message.text || '').length}:${message.video?.filename || ''}`).join(',')}`;
+  const signature = `${currentArchiveKey}|${viewingBusy ? 1 : 0}|${state.messages.map((message) => {
+    const progress = message.tool === 'cua_run_code' ? `${message.toolTarget || ''}:${message.controlReadStartedAt || ''}` : '';
+    return `${message.id}:${message.status || ''}:${(message.text || '').length}:${message.video?.filename || ''}:${progress}`;
+  }).join(',')}`;
   const nearBottom = switchedConversation || (elements.messages.scrollHeight - elements.messages.scrollTop - elements.messages.clientHeight < 80);
   const liveAnswer = viewingBusy && typeof state.liveAnswer === 'string' ? state.liveAnswer : '';
   if (signature === renderedSignature) {
@@ -2129,6 +2288,7 @@ function render(state) {
     renderLiveAnswer(liveAnswer, nearBottom);
     return;
   }
+  clearInterval(controlReadClock);
   renderedSignature = signature;
   renderedArchiveKey = currentArchiveKey;
   const fragment = document.createDocumentFragment();
@@ -2171,7 +2331,10 @@ function render(state) {
     if (message.privateQq) {
       article.dataset.privateQq = 'true';
       const speaker = roleClass === 'user' ? '你' : roleClass === 'assistant' ? '猫猫糕' : '查询未完成';
-      article.append(createMessageHead(message, `${speaker} · QQ 私密查询 · 正文不存入历史`, { enableImageCopy: false }));
+      article.append(createMessageHead(message, `${speaker} · QQ 私密查询 · 正文不存入历史`, {
+        enableImageCopy: false,
+        questionMessage: (roleClass === 'assistant' || roleClass === 'error') ? findPrecedingUserMessage(state.messages, index) : null,
+      }));
       // Private answers are untrusted text, not markdown links, media or workspace references.
       const content = document.createElement('pre');
       content.className = 'message-raw';
@@ -2192,7 +2355,7 @@ function render(state) {
     }
     const labelText = roleClass === 'user' ? '\u4f60' : roleClass === 'assistant' ? '\u732b\u732b\u7cd5 / DSH' : '\u26a0\ufe0f \u4efb\u52a1\u672a\u5b8c\u6210';
     article.append(createMessageHead(message, labelText, {
-      questionMessage: roleClass === 'assistant' ? findPrecedingUserMessage(state.messages, index) : null,
+      questionMessage: (roleClass === 'assistant' || roleClass === 'error') ? findPrecedingUserMessage(state.messages, index) : null,
     }));
 
     if (Array.isArray(message.quotes) && message.quotes.length > 0) {
@@ -2668,6 +2831,7 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   if (!elements.historyContextMenu.hidden) closeHistoryContextMenu();
   if (!elements.confirmDeleteModal.hidden) closeDeleteModal();
+  if (elements.confirmRecallModal && !elements.confirmRecallModal.hidden) closeRecallModal();
   if (!elements.cleanupModal.hidden) closeCleanupModal();
   if (elements.systemPromptModal && !elements.systemPromptModal.hidden) closeSystemPromptModal();
 });
@@ -2706,6 +2870,11 @@ elements.deleteCancelBtn.addEventListener('click', closeDeleteModal);
 elements.confirmDeleteModal.addEventListener('click', (event) => {
   if (event.target === elements.confirmDeleteModal) closeDeleteModal();
 });
+elements.recallCancelBtn?.addEventListener('click', closeRecallModal);
+elements.confirmRecallModal?.addEventListener('click', (event) => {
+  if (event.target === elements.confirmRecallModal) closeRecallModal();
+});
+elements.recallConfirmBtn.addEventListener('click', executeRecall);
 elements.deleteConfirmBtn.addEventListener('click', async () => {
   if (!pendingDeleteConversation) return;
   const targetId = pendingDeleteConversation.id;
@@ -2939,53 +3108,29 @@ window.dshChat.onLiveAnswer(({ archiveKey, text }) => {
   const nearBottom = elements.messages.scrollHeight - elements.messages.scrollTop - elements.messages.clientHeight < 80;
   renderLiveAnswer(text, nearBottom);
 });
-const SIDEBAR_PET_ACTS = ['act-duang', 'act-wiggle', 'act-spin', 'act-hop', 'act-tilt'];
-const SIDEBAR_PET_LINES = [
-  '喵呜~ 点我干嘛呀',
-  '随时待命中，交给我吧！',
-  'Duang~ 软软弹弹！',
-  '记得喝口水休息一下~',
-  '今天也要元气满满哦 ✨',
-];
-let sidebarPetActTimer = null;
-let sidebarPetSpeechTimer = null;
-let sidebarPetLastAct = '';
-let sidebarPetSpeechIdx = 0;
-
-function triggerSidebarPetAction() {
-  const stage = elements.sidebarPetStage;
-  const glow = elements.sidebarPetGlow;
-  const speech = elements.sidebarPetSpeech;
-  if (!stage) return;
-
-  const pool = SIDEBAR_PET_ACTS.filter((a) => a !== sidebarPetLastAct);
-  const act = pool[Math.floor(Math.random() * pool.length)] || 'act-duang';
-  sidebarPetLastAct = act;
-  stage.classList.remove(...SIDEBAR_PET_ACTS);
-  void stage.offsetWidth;
-  stage.classList.add(act);
-  clearTimeout(sidebarPetActTimer);
-  sidebarPetActTimer = setTimeout(() => stage.classList.remove(...SIDEBAR_PET_ACTS), 850);
-
-  if (glow) {
-    glow.classList.add('on');
-    setTimeout(() => glow.classList.remove('on'), 1300);
-  }
-  if (speech) {
-    speech.textContent = SIDEBAR_PET_LINES[sidebarPetSpeechIdx % SIDEBAR_PET_LINES.length];
-    sidebarPetSpeechIdx += 1;
-    speech.hidden = false;
-    clearTimeout(sidebarPetSpeechTimer);
-    sidebarPetSpeechTimer = setTimeout(() => { speech.hidden = true; }, 2200);
-  }
-  try {
-    const audio = new Audio('meows/meow1.m4a');
-    audio.volume = 0.45;
-    audio.play().catch(() => {});
-  } catch { /* ignore */ }
+// The sidebar supplies layout only. The native pet view handles its own pointer events.
+function positionSidebarPet() {
+  const { x, y, width, height } = elements.sidebarPetStage.getBoundingClientRect();
+  const covered = document.querySelector('dialog[open], .modal-backdrop:not([hidden]), #historyContextMenu:not([hidden])');
+  window.dshChat.setPetBounds(covered ? null : { x, y, width, height });
 }
-
-elements.sidebarPetBtn?.addEventListener('click', triggerSidebarPetAction);
+const petLayoutObserver = new ResizeObserver(positionSidebarPet);
+petLayoutObserver.observe(elements.sidebarPetStage);
+petLayoutObserver.observe(elements.sidebarPetBtn.closest('aside'));
+const petOverlayObserver = new MutationObserver(positionSidebarPet);
+for (const overlay of document.querySelectorAll('dialog, .modal-backdrop, #historyContextMenu')) {
+  petOverlayObserver.observe(overlay, { attributeFilter: ['open', 'hidden'] });
+}
+elements.sidebarPetBtn.addEventListener('click', () => window.dshChat.interactWithPet());
+let sidebarPetSpeechTimer;
+window.dshChat.onPetBubble((payload) => {
+  const speech = elements.sidebarPetSpeech;
+  clearTimeout(sidebarPetSpeechTimer);
+  speech.textContent = payload?.text || '';
+  speech.title = speech.textContent;
+  speech.hidden = !speech.textContent;
+  if (!speech.hidden) sidebarPetSpeechTimer = setTimeout(() => { speech.hidden = true; }, payload.duration);
+});
 
 window.dshChat.onAppearance(applyAppearance);
 window.dshChat.onSystemPromptUpdated?.((spState) => {

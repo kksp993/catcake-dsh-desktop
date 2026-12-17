@@ -1,4 +1,7 @@
+import { createWorkCycle } from './action-director.js';
+
 (() => {
+  const observe = createWorkCycle();
   const bubble = document.getElementById('bubble');
   let bubbleTimer;
   let completedTasksInBubble = 0;
@@ -38,16 +41,33 @@
   window.api.getConfig().then(applyPreferences);
   window.api.onPrefsChanged(applyPreferences);
   window.api.onConfigChanged(() => window.api.getConfig().then(applyPreferences));
-  const updateState = (state) => {
+  const updateState = (state, initial = false) => {
+    const cycle = observe(state, initial);
+    if (!cycle) return;
+    window.cakeMotion.updateContext({ busy: cycle.busy });
     document.documentElement.dataset.dshPhase = state.phase;
-    if (state.phase === previousPhase) return;
+    const stopping = ['stopping', 'cancelled'].includes(state.phase);
+    if (!cycle.busy || stopping) {
+      const current = window.cakeMotion.snapshot();
+      if (['dsh.start', 'dsh.tool', 'dsh.search'].includes(current.source) ||
+          (stopping && ['dsh.uncertain', 'dsh.search-error'].includes(current.source))) {
+        window.cakeMotion.cancel(current.playId, 'work-ended');
+      }
+    }
+    // Search can start or finish without a phase change (concurrent tools).
+    // Keep the regular first-tool bubble but do not also play its leaning motion.
+    const searchCue = !initial && cycle.busy && !stopping && state.searchCue;
+    if (searchCue && !preferences.dnd && window.cakeMotion.dispatch({ type: searchCue }).accepted) {
+      window.cakeGlow?.(1200);
+    }
+    if (state.phase === previousPhase && !cycle.trigger) return;
     previousPhase = state.phase;
     // Only a finished run, not a snapshot or history change, announces success.
-    if (preferences.dnd || state.phase === 'completed') return;
+    if (initial || preferences.dnd || state.phase === 'completed') return;
     if (completedTasksInBubble && ['idle', 'thinking', 'tool'].includes(state.phase)) return;
+    if (['starting', 'tool'].includes(state.phase) && !cycle.trigger) return;
     window.showPetBubble(phrases[state.phase] || state.phase, ['thinking', 'tool'].includes(state.phase) ? 15000 : 6000);
-    if (['starting', 'tool'].includes(state.phase)) {
-      window.cakeAction?.();
+    if (!searchCue && cycle.trigger && window.cakeMotion.dispatch({ type: cycle.trigger }).accepted) {
       window.cakeGlow?.(1800);
     }
   };
@@ -57,9 +77,9 @@
     const text = count === 1 ? phrases.completed : `${count} \u4e2a${phrases.completed}`;
     window.showPetBubble(text, durationMs, count);
     if (count === 1 && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      window.cakeAction?.('hop');
+      window.cakeMotion.dispatch({ type: 'dsh.success' });
     }
   });
   window.api.onDshPetState(updateState);
-  window.api.getDshPetState().then(updateState);
+  window.api.getDshPetState().then(state => updateState(state, true));
 })();

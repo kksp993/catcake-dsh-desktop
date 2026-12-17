@@ -1,3 +1,8 @@
+import { registry } from './action-registry.js';
+import { createDirector } from './action-director.js';
+import { createMotionRuntime } from './motion-runtime.js';
+import { createCssPlayer } from './motion-2d.js';
+
 // 猫猫糕形象：加载选中的图片、流动轮廓光、随机动作、待机自动动作、猫叫
 (function () {
   const img = document.getElementById('cake');
@@ -58,105 +63,51 @@
   loadMeowCfg();
   window.api.onPrefsChanged(loadMeowCfg);
 
-  // ---- 点击动作：duang / 扭动 / 跳起转圈 / 跳一下 / 歪头 ----
-  const ACTIONS = ['duang', 'wiggle', 'spin', 'hop', 'tilt'];
-  let lastAction = null;
-  let sameCount = 0;
-
-  // 动作设置页配置的启用池（null = 从未配置过 → 全开；数组 = 用户配过，空数组 = 全关）
-  let enabledActions = null;
-  let enabledIdles = null;
-  async function loadAnimPools() {
-    const cfg = await window.api.getConfig();
-    enabledActions = Array.isArray(cfg.enabledActions) ? cfg.enabledActions : null;
-    enabledIdles = Array.isArray(cfg.enabledIdles) ? cfg.enabledIdles : null;
+  const player2d = createCssPlayer({ stage, image: img });
+  const motion = createMotionRuntime({
+    director: createDirector({ registry }), player3d: window.pet3d,
+    player2d, diagnose: window.diagEvent,
+  });
+  window.cakeMotion = motion;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let windowVisible = true;
+  let inSidebar = false;
+  const syncVisibility = () => {
+    const hidden = !windowVisible || document.hidden;
+    stage.classList.toggle('pet-hidden', hidden);
+    motion.updateContext({ hidden, reduced: reducedMotion.matches });
+    window.pet3d?.setHidden(hidden);
+  };
+  window.api.onPetVisible((visible, sidebar) => {
+    if (sidebar !== inSidebar) {
+      inSidebar = sidebar;
+      document.documentElement.toggleAttribute('data-sidebar', sidebar);
+      if (pet3dOn()) window.pet3d.refreshLayout();
+      else window.cakeApplyZoom();
+    }
+    windowVisible = visible;
+    syncVisibility();
+  });
+  syncVisibility();
+  document.addEventListener('visibilitychange', syncVisibility);
+  reducedMotion.addEventListener('change', syncVisibility);
+  window.addEventListener('pagehide', () => motion.dispose(), { once: true });
+  let preferenceRevision = 0;
+  async function loadAnimPools(config) {
+    const revision = ++preferenceRevision;
+    const preferences = config || await window.api.getConfig();
+    if (revision !== preferenceRevision) return;
+    motion.updateContext({
+      configured: true, dnd: !!preferences.dnd,
+      enabledActions: preferences.enabledActions ?? null,
+      enabledIdles: preferences.enabledIdles ?? null,
+    });
   }
   loadAnimPools();
-  window.api.onPrefsChanged(loadAnimPools);   // 动作设置页改开关即时生效
-  window.api.onConfigChanged(loadAnimPools);
-
-  function pickAction(requestedAction) {
-    const base0 = ACTIONS.filter((a) => !enabledActions || enabledActions.includes('act-' + a));
-    if (requestedAction) return base0.includes(requestedAction) ? requestedAction : null;
-    if (enabledActions && !base0.length) return null; // 用户把点击动作全关了
-    const base = base0.length ? base0 : ACTIONS;
-    // 不会连续三次触发同一种：已连续两次时从候选里排除它
-    let pool = base;
-    if (lastAction && sameCount >= 2) {
-      pool = base.filter((a) => a !== lastAction);
-      if (!pool.length) pool = base; // 只剩一种时硬排除会抽空
-    }
-    const pick = pool[Math.floor(Math.random() * pool.length)];
-    sameCount = pick === lastAction ? sameCount + 1 : 1;
-    lastAction = pick;
-    return pick;
-  }
-
-  // ---- 待机动作（轻柔）：伸懒腰 / 轻轻摇晃 / 左右看看 / 蜷缩打盹 ----
-  // （Falldown 摔倒剪辑从本机平视角度看是脸埋进地里，观感不对，已撤出待机池）
-  const IDLE_ACTIONS = ['idle-stretch', 'idle-sway', 'idle-look', 'idle-curl'];
-  let lastIdle = null;
-
-  function pickIdleAction() {
-    // 不和上一次重复即可；按动作设置页的启用池过滤；
-    // idle-fall 只有 3D 官方剪辑，2D 模式或剪辑缺失时跳过（无对应 CSS 动画）
-    const base0 = IDLE_ACTIONS.filter((a) => !enabledIdles || enabledIdles.includes(a));
-    if (enabledIdles && !base0.length) return null; // 用户把待机动作全关了
-    const base = base0.length ? base0 : IDLE_ACTIONS;
-    let pool = base.filter((a) => a !== lastIdle);
-    if (!pool.length) pool = base;
-    const pick = pool[Math.floor(Math.random() * pool.length)];
-    lastIdle = pick;
-    return pick;
-  }
-
-  let currentClass = null;
-  function playAction(cls) {
-    if (pet3dOn()) {
-      // 3D 路径：pet3d.play 自动打断旧动作，结束回调替代 animationend
-      currentClass = cls;
-      const ok = window.pet3d.play(cls, () => {
-        if (cls === 'idle-curl') window.pet3d.clearExpression();
-        if (currentClass === cls) currentClass = null;
-      });
-      // 蜷缩打盹时闭眼（眯眼表情保持，动作结束复位）。
-      // 必须在 play() 之后再设：play 打断旧动作会同步触发旧回调里的 clearExpression，
-      // 先设的话新表情会被旧回调顺手清掉（连续预览打盹第二次不闭眼的原因）
-      if (ok && cls === 'idle-curl') window.pet3d.setExpression('CloseEye');
-      return;
-    }
-    if (currentClass) stage.classList.remove(currentClass);
-    void stage.offsetWidth; // 强制重排以重启动画
-    stage.classList.add(cls);
-    currentClass = cls;
-  }
-
-  window.cakeAction = function (requestedAction) {
-    const action = pickAction(requestedAction);
-    if (action) playAction('act-' + action); // 点击动作全关时跳过动作，保留轮廓光/猫叫/台词反馈
-  };
-  // 动作设置页的「预览」：立即做一次该动作
-  window.api.onAnimPreview((name) => playAction(name));
-  // 动作动画播完就摘掉类（影子的动画结束事件也会冒泡到这里，只认 #cake 上的）
-  img.addEventListener('animationend', (e) => {
-    if (currentClass && e.target === img && e.animationName !== 'float') {
-      stage.classList.remove(currentClass);
-      currentClass = null;
-    }
-  });
-
-    // ---- 待机随机自动动作：每 9~22 秒自己做个轻柔动作 ----
-  function scheduleIdle() {
-    const delay = 9000 + Math.random() * 13000;
-    setTimeout(() => {
-      if (!document.hidden && !currentClass) {
-        const a = pickIdleAction();
-        if (a) playAction(a); // 待机动作全关时安静待着
-      }
-      scheduleIdle();
-    }, delay);
-  }
-  scheduleIdle();
+  window.api.onPrefsChanged(loadAnimPools);
+  window.api.onConfigChanged(() => loadAnimPools());
+  window.cakeAction = (name, pointer) => motion.dispatch({ type: 'click', id: name ? 'act-' + name : undefined, pointer });
+  window.api.onAnimPreview(id => motion.dispatch({ type: 'preview', id }));
 
   // 切换形象（id 形如 'cake07'），轮廓光蒙版同步换
   // 2D 图片目录：'2d-art' 用官方侧视立绘（cakes-art/），'2d' 用模型正面渲染图（cakes/）；
@@ -165,8 +116,13 @@
   function cakeImgUrl(id) { return (art2d ? 'cakes-art/' : 'cakes/') + id + '.webp'; }
 
   window.setCake = function (id) {
+    if (!pet3dOn()) motion.invalidate('cake');
     const url = cakeImgUrl(id);
-    img.onload = buildAlphaMap;
+    img.onload = () => {
+      buildAlphaMap();
+      // Use the actual source after falling back from a missing illustration.
+      edgeGlow.style.maskImage = `url("${img.currentSrc}")`;
+    };
     img.onerror = () => { img.onerror = null; img.src = `cakes/${id}.webp`; };
     img.src = url;
     window.currentCakeId = id;
@@ -197,6 +153,8 @@
 
   window.cakeHitTest = function (clientX, clientY) {
     if (pet3dOn()) return window.pet3d.hitTest(clientX, clientY); // 3D：Raycaster 精判
+    const spriteHit = player2d.hitTest(clientX, clientY);
+    if (spriteHit !== undefined) return spriteHit;
     const rect = img.getBoundingClientRect();
     if (clientX < rect.left || clientX > rect.right ||
         clientY < rect.top || clientY > rect.bottom) return false;
@@ -264,10 +222,18 @@
     img.style.bottom = `${cakeBottom}px`;
     edgeGlow.style.left = `${Math.max(0, cakeLeft - 8)}px`;
     edgeGlow.style.bottom = `${Math.max(0, cakeBottom - 8)}px`;
+    if (inSidebar) {
+      const scale = Math.min(innerWidth / baseW, innerHeight / baseH);
+      app.style.transform = `translateX(${(innerWidth - baseW * scale) / 2}px) scale(${scale})`;
+      return;
+    }
     app.style.transform = `scale(${curPetSize / baseW})`;
     if (window.pet3d && window.pet3d.refreshShape2D) window.pet3d.refreshShape2D();
   }
   window.cakeApplyZoom = () => applyZoom(curPetSize, curPetCrop); // WebGL 上下文丢失回退 2D 时恢复 scale 用
+  window.addEventListener('resize', () => {
+    if (inSidebar && !pet3dOn()) window.cakeApplyZoom();
+  });
   window.api.getConfig().then((cfg) => applyZoom(cfg.petSize, cfg.petCrop));
   window.api.onSizeChanged((px) => applyZoom(px, curPetCrop));
 

@@ -87,7 +87,7 @@ test('real DSH profile discovers H3 with no shell, denies once and dispatches on
       patchFiles: ${JSON.stringify(patchFiles)}, args: ['test'] });
     try {
       const tools = profile.ctx.get('tools');
-      const names = tools.definitions().map(tool => tool.name);
+      const names = tools.getAll().map(tool => tool.name);
       const results = [];
       for (const identifier of ['denied', 'approved']) {
         const call = { type: 'tool-call', id: identifier, name: 'mcp__h3__render_video',

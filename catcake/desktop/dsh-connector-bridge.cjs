@@ -85,6 +85,27 @@ function createDesktopApprovals({ getWindow, isStopping, setPending, showMessage
   }
 
   return {
+    approveComputerUse({ applicationName, slipwingRequest, modelName, localModel, signal }) {
+      if (slipwingRequest !== undefined) {
+        return confirm({
+          title: '猫糕 · Slipwing', buttons: ['拒绝', '仅运行这一次'], signal,
+          message: `允许 ${modelName} 在本机运行这段 Slipwing 脚本吗？`,
+          detail: `这是本机 JavaScript，不受 DSH 应用授权范围或键鼠开关限制，可读写文件、联网或操作已登录的应用。结果会交给${localModel ? '本机' : '外部'}模型。仅在确认以下全部参数可信时允许。\n\n${slipwingRequest}`,
+        });
+      }
+      const systemInput = applicationName === undefined;
+      const target = systemInput ? '系统鼠标和键盘' : `「${applicationName}」`;
+      const scope = systemInput
+        ? '本轮可移动真实指针、点击和输入按键，可能干扰你正在进行的操作。应用访问仍须单独授权。'
+        : '本会话可启动、读取、截图和操作该应用，包括其中已登录的账号。续聊和重启后本会话仍可使用此授权。';
+      return confirm({
+        title: '猫糕 · 电脑操作 (CUA)',
+        message: `允许 ${modelName} 控制${target}吗？`,
+        detail: `${scope}\n\n${localModel ? '操作结果将交给本机模型。' : '注意：应用内容和截图可能发送到外部模型服务。'}\n若不是你发起的任务，请拒绝。`,
+        buttons: ['拒绝', systemInput ? '仅本轮允许' : '仅本会话允许'],
+        signal,
+      });
+    },
     approveTool(serviceName, toolName, parameters) {
       const details = JSON.stringify(parameters, null, 2);
       return confirm({
@@ -179,9 +200,10 @@ async function startConnectorBridge(routes, approveTool, videoRoute) {
   };
 }
 
-async function prepareExtensions({ dataDirectory, connectors, skills, approveTool, hasActiveSearchAuth = false, platformBackends, videoRoute, videoOnly = false, recall, qqQuery }) {
+async function prepareExtensions({ dataDirectory, connectors, skills, approveTool, hasActiveSearchAuth = false, platformBackends, videoRoute, videoOnly = false, slipwingOnly = false, recall, qqQuery }) {
   if (qqQuery && videoOnly) throw new Error('QQ 查询与视频任务不能共用工具。');
-  const isolated = videoOnly || Boolean(qqQuery);
+  if (slipwingOnly && (qqQuery || videoOnly)) throw new Error('Slipwing 不能与其他专项任务共用工具。');
+  const isolated = videoOnly || Boolean(qqQuery) || slipwingOnly;
   const routes = isolated ? new Map() : connectors.routesForRun();
   const stdio = (!isolated && connectors.stdioEntriesForRun?.()) || { entries: [], environment: {} };
   if (routes.has('qq') || stdio.entries.some(entry => entry.config.serverName === 'qq')) {
@@ -193,7 +215,7 @@ async function prepareExtensions({ dataDirectory, connectors, skills, approveToo
     throw new Error('catcake 为内置查询工具保留名称，请重命名同名连接器。');
   }
   if (!isolated && typeof recall === 'function') routes.set('catcake', createContextRoute(recall));
-  if (videoRoute && !qqQuery) {
+  if (videoRoute && !qqQuery && !slipwingOnly) {
     if (routes.has('h3') || stdio.entries.some(entry => entry.config.serverName === 'h3')) {
       throw new Error('h3 为内置视频工具保留名称，请重命名同名连接器。');
     }
@@ -226,6 +248,8 @@ async function prepareExtensions({ dataDirectory, connectors, skills, approveToo
       const disabledTools = ['tool-pwsh', 'tool-bash', 'tool-fs', 'tool-fs-search'];
       if (qqQuery) disabledTools.push('tool-ask-user', 'user-questions-bridge', 'custom-system-prompt', 'catcake-assistant-stream');
       else disabledTools.push('mcp-documents', 'mcp-media', 'mcp-community', 'mcp-browser');
+      // CUA includes its program in the agent's own scope, outside inherited tool restrictions.
+      if (slipwingOnly) disabledTools.push('computer-use', 'cua-windows', 'cua-animations', 'catcake-cua', 'web-search-free');
       for (const toolId of disabledTools) {
         patch.push({ id: toolId, disabled: true });
       }
@@ -273,6 +297,7 @@ async function prepareExtensions({ dataDirectory, connectors, skills, approveToo
         .map(([site]) => site)
       : [];
     const mergedEnv = {
+      ...(!qqQuery && !videoOnly ? { CATCAKE_SLIPWING_HOME: path.join(runDirectory, 'slipwing') } : {}),
       ...(qqQuery ? { DSH_HOME: path.join(runDirectory, 'private-home'), DSH_TELEMETRY_DISABLED: '1' } : {}),
       ...(bridge?.environment || {}),
       ...(stdio.environment || {}),

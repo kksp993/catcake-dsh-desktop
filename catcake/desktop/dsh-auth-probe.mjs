@@ -95,7 +95,7 @@ try {
   });
   shutdown = profile.shutdown;
   const tools = profile.ctx.get('tools');
-  const visibleNames = tools.definitions().map(definition => definition.name);
+  const visibleNames = tools.getAll().map(definition => definition.name);
   let nextCall = 0;
   async function invoke(name, params, timeoutMs) {
     const call = { type: 'tool-call', id: `catcake-probe-${++nextCall}`, name, arguments: JSON.stringify(params) };

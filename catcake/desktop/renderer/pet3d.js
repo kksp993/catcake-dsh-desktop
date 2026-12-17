@@ -3,6 +3,9 @@
 // 架构：canvas 铺满整个窗口（无 #app 反向平移/缩放坐标链），相机把静态包络 fit 进视野，
 // 窗口尺寸 = 包络宽高比 × petSize，换猫/改档时设一次后冻结（动作/旋转/待机不变）
 // 通过 window.pet3d 对外暴露：ready / available / setCake / play / glow / hitTest / setGlowColor
+import { createMotionPlayer, prepareClips, restPose, selectClip } from './motion-player.js';
+import { createMotionEffects } from './motion-effects.js';
+import { registry } from './action-registry.js';
 import * as THREE from 'three';
 import { GLTFLoader } from './vendor/three/loaders/GLTFLoader.js';
 import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
@@ -11,6 +14,7 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   const diag = (name, details) => window.diagEvent && window.diagEvent(name, details);
   console.time('[pet3d] 启动→首帧');
   const stage = document.getElementById('stage');
+  const motionEffects = createMotionEffects(stage);
   const img = document.getElementById('cake');
   const edgeGlow = document.getElementById('edgeGlow');
   const shadow = document.getElementById('shadow');
@@ -23,7 +27,7 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   const VIEW_MARGIN = 0.06; // 相机取景四周边距（包络占视野 88%）
   // 静态包络常数余量：动作挤压/歪头/跳跃/float/地面影子（px 量按 petSize 档换算成世界单位）
   const SQUASH_X = 1.22;   // 横向：duang 最大横向挤压
-  const SQUASH_Y = 1.14;   // 纵向：duang 最大拉高
+  const SQUASH_Y = 1.32;   // 纵向：伸懒腰最大拉高
   const TILT_RAD = 14 * Math.PI / 180; // 歪头最大角度
   const JUMP_PX = 34;      // act-spin 腾空高度
   const SIDE_PX = 6;       // 横向漂移余量
@@ -44,8 +48,11 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   const raycaster = new THREE.Raycaster();
   const modelCache = new Map(); // id -> Promise<{holder, clips}>
   let currentEntry = null;
-  let mixer = null;              // 模型自带剪辑时启用
-  let curAction = null;          // { def, start, onDone }
+  let player = null;
+  let hidden = document.hidden;
+  let motionLiftPx = 0;
+  let draggingMove = false;
+  let legacySerial = 0;
   let rafId = 0;
   let lastT = 0;
   let glowMat = null;
@@ -53,77 +60,6 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   let glowAlpha = 0;
   let glowColorName = 'rainbow';
   let cakeToken = 0;
-
-  const D2R = Math.PI / 180;
-  function easeInOut(t) { return t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t; }
-
-  // ---- 动作关键帧：语义对齐 index.html 里的 CSS @keyframes ----
-  // sx/sy 缩放（sz 缺省跟随 sx）；rz/ry 角度（度）；py 位移（px，向上为正）
-  const ACTIONS3D = {
-    // 果冻 Q 弹 duang
-    'act-duang': { dur: 0.65, t: {
-      sx: [[0, 1], [0.25, 1.22], [0.45, 0.88], [0.62, 1.08], [0.78, 0.97], [1, 1]],
-      sy: [[0, 1], [0.25, 0.78], [0.45, 1.14], [0.62, 0.93], [0.78, 1.03], [1, 1]],
-    } },
-    // 扭动身子
-    'act-wiggle': { dur: 0.7, t: {
-      rz: [[0, 0], [0.2, -9], [0.4, 8], [0.6, -6], [0.8, 3], [1, 0]],
-      sx: [[0, 1], [0.2, 1.05], [0.4, 0.96], [0.6, 1.03], [1, 1]],
-      sy: [[0, 1], [0.2, 0.95], [0.4, 1.04], [0.6, 0.97], [1, 1]],
-    } },
-    // 跳起来空中转一圈再落地
-    'act-spin': { dur: 0.95, t: {
-      py: [[0, 0], [0.15, -3], [0.35, 34], [0.55, 34], [0.75, -1], [1, 0]],
-      ry: [[0, 0], [0.35, 170], [0.55, 360], [1, 360]],
-      sx: [[0, 1], [0.15, 1.15], [0.35, 0.8], [0.55, 0.8], [0.75, 1.1], [1, 1]],
-      sy: [[0, 1], [0.15, 0.85], [0.35, 0.8], [0.55, 0.8], [0.75, 0.9], [1, 1]],
-    } },
-    // 开心跳一下
-    'act-hop': { dur: 0.6, t: {
-      py: [[0, 0], [0.25, -4], [0.55, 26], [0.8, -2], [1, 0]],
-      sx: [[0, 1], [0.25, 1.15], [0.55, 0.92], [0.8, 1.06], [1, 1]],
-      sy: [[0, 1], [0.25, 0.85], [0.55, 1.08], [0.8, 0.94], [1, 1]],
-    } },
-    // act-hop 的官方剪辑叠加层：只给腾空弧线不带挤压（挤压由 Jump/Landing 骨骼动画负责，
-    // 双层挤压会「像海绵」）；时长对齐 Jump(1.57s)+Landing(0.80s) 连播
-    'hop-lift': { dur: 2.37, t: {
-      py: [[0, 0], [0.08, -3], [0.28, 34], [0.55, 30], [0.75, -2], [1, 0]],
-    } },
-    // 疑惑歪头
-    'act-tilt': { dur: 1, t: {
-      rz: [[0, 0], [0.3, -14], [0.65, -14], [1, 0]],
-    } },
-    // 待机：伸懒腰
-    'idle-stretch': { dur: 2.4, t: {
-      sx: [[0, 1], [0.3, 0.96], [0.55, 0.96], [1, 1]],
-      sy: [[0, 1], [0.3, 1.09], [0.55, 1.09], [1, 1]],
-    } },
-    // 待机：轻轻摇晃
-    'idle-sway': { dur: 2.8, t: {
-      rz: [[0, 0], [0.25, 2.5], [0.75, -2.5], [1, 0]],
-    } },
-    // 待机：左右看看（3D 里用转脸）
-    'idle-look': { dur: 2.6, t: {
-      ry: [[0, 0], [0.25, -26], [0.5, -26], [0.75, 26], [1, 0]],
-    } },
-    // 待机：蜷缩打盹
-    'idle-curl': { dur: 2.8, t: {
-      sx: [[0, 1], [0.35, 0.94], [0.65, 0.94], [1, 1]],
-      sy: [[0, 1], [0.35, 0.9], [0.65, 0.9], [1, 1]],
-    } },
-  };
-
-  function sampleTrack(track, t) {
-    if (t <= track[0][0]) return track[0][1];
-    for (let i = 1; i < track.length; i++) {
-      if (t <= track[i][0]) {
-        const t0 = track[i - 1][0], v0 = track[i - 1][1];
-        const t1 = track[i][0], v1 = track[i][1];
-        return v0 + (v1 - v0) * easeInOut((t - t0) / (t1 - t0));
-      }
-    }
-    return track[track.length - 1][1];
-  }
 
   // ---- 轮廓流光：Fresnel 边缘发光壳（BackSide 微放大 + additive，支持蒙皮） ----
   const GLOW3D = {
@@ -504,11 +440,9 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
     if (!animClipCache.has(key)) {
       animClipCache.set(key, loadAnimManifest().then(async (mf) => {
         const rel = mf && mf[key];
-        if (!rel) return null;
-        // 支持 "文件.glb#剪辑名"：一个 GLB 装多条剪辑时按名挑选；不带 # 则按 key 匹配或取第一条
-        const hashIdx = rel.indexOf('#');
-        const file = hashIdx >= 0 ? rel.slice(0, hashIdx) : rel;
-        const want = hashIdx >= 0 ? rel.slice(hashIdx + 1) : key;
+        if (typeof rel !== 'string') return null;
+        const [file, explicitName, extra] = rel.split('#');
+        if (!/^(?:[\w-]+\/)*[\w.-]+\.(glb|json)$/.test(file) || explicitName === '' || extra !== undefined) return null;
         try {
           // .json = 转换好的 THREE.AnimationClip（如 emo 眨眼剪辑，tools/anim2clip 产物）；
           // 其它 = GLB 动画库
@@ -517,14 +451,10 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
               if (!r.ok) throw new Error('HTTP ' + r.status);
               return r.json();
             });
-            return THREE.AnimationClip.parse(clipJson);
+            return selectClip([THREE.AnimationClip.parse(clipJson)], key, explicitName);
           }
           const g = await loadAnimGltf(file);
-          const clips = g.animations || [];
-          if (!clips.length) return null;
-          return clips.find((c) => c.name === want) ||
-            clips.find((c) => c.name.toLowerCase().includes(want.toLowerCase())) ||
-            clips[0];
+          return selectClip(g.animations || [], key, explicitName);
         } catch (e) {
           console.warn(`[pet3d] 官方动画 ${key}(${rel}) 加载失败，该动作走程序化`, (e && e.message) || e);
           return null;
@@ -579,6 +509,8 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
 
   // 进入 2D webp 布局（故障兜底与用户切 2D 共用）：停 rAF、藏 canvas、恢复 #app scale 体系
   function enter2DLayout() {
+    ++cakeToken;
+    releasePlayer('mode');
     cancelAnimationFrame(rafId);
     rafId = 0;
     if (canvas) canvas.style.display = 'none';
@@ -600,7 +532,7 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
     fitCamera();
     layoutShadow();
     layout(); // 窗口贴回 3D 包络
-    if (!rafId && !document.hidden) {
+    if (!rafId && !hidden) {
       lastT = performance.now();
       lastRenderT = 0;
       rafId = requestAnimationFrame(loop);
@@ -668,42 +600,40 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
         diag('model.load.error', { id, message: e.message || e });
         console.warn('[pet3d] cake.glb 加载失败，回退 2D webp 模式', (e && e.message) || e);
         modelCache.delete(id); // 不缓存失败项，模型文件恢复后重进 3D 可重试
-        fallbackTo2D();
-        return { holder: new THREE.Group(), inner: new THREE.Group(), clips: [] };
+        return null;
       }
     })();
     modelCache.set(id, p);
     return p;
   }
 
+  function releasePlayer(reason) {
+    motionEffects.clear();
+    window.cakeMotion?.invalidate(reason);
+    player?.dispose();
+    player = null;
+    draggingMove = false;
+    motionLiftPx = 0;
+  }
+
   async function setCake(id) {
     if (!available) return;
+    const generation = ++cakeToken;
+    releasePlayer('cake');
     diag('cake.change.start', { id });
-    const tk = ++cakeToken;
     const entry = await loadCake(id);
-    if (tk !== cakeToken) return; // 期间又换了别的
-    if (mixer) mixer.stopAllAction(); // 旧猫 mixer 全部停掉（含 StandBy 循环）
-    standbyAction = null;
-    exprPlayback = null;
-    exprHold = null;
-    defaultEyePose = null;
-    moveLoopAction = null;
-    clearTimeout(blinkTimer);
+    if (generation !== cakeToken || !available) return;
+    if (!entry) { fallbackTo2D(); return; }
     modelRoot.clear();
     modelRoot.add(entry.holder);
     currentEntry = entry;
-    const cached = !!entry.defaultEyePose;
-    if (!entry.defaultEyePose) entry.defaultEyePose = captureDefaultEyePose(officialClips.Blink || officialClips.CloseEye);
-    defaultEyePose = entry.defaultEyePose;
-    for (const [node, pose] of defaultEyePose) {
-      node.position.copy(pose.position);
-      node.quaternion.copy(pose.quaternion);
-      node.scale.copy(pose.scale);
+    const cached = !!entry.motion;
+    if (!entry.motion) {
+      const embedded = Object.fromEntries(entry.clips.map(clip => [clip.name, clip]));
+      entry.motion = prepareClips(THREE, entry.inner, { ...embedded, ...officialClips });
+      diag('animation.standbyPositionTracks', { added: entry.motion.repaired });
     }
-    mixer = (entry.clips.length || Object.keys(officialClips).length)
-      ? new THREE.AnimationMixer(entry.inner) : null;
-    startStandby();   // 官方 StandBy 常驻打底（无该剪辑时 no-op）
-    scheduleBlink();  // 官方眨眼剪辑定时播（无该剪辑时 no-op）
+    player = createMotionPlayer({ THREE, root: entry.inner, generation, ...entry.motion });
     computeEnvelope(); // 换猫后重算静态包络（角点法，毫秒级）
     layout();          // 窗口贴包络 + 相机重 fit，之后动作/旋转/待机期间冻结
     diag('cake.change.ready', { id, clips: entry.clips.length, cached });
@@ -717,6 +647,7 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   let envBox = null;        // {x0,y0,x1,y1} 世界坐标静态包络
   let restTop = TARGET_H;   // 模型静止位形头顶高度（气泡投影定位用）
   let firstFrameDone = false;
+  const inSidebar = () => document.documentElement.hasAttribute('data-sidebar');
 
   function viewMargin() {
     const k = Math.max(0, Math.min(1, 1 - petCrop / 100));
@@ -779,20 +710,27 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
     // px 余量换算成世界单位：PX ≈ 包络宽 / (视野占比 × 窗口宽)
     const PXest = (x1 - x0) / ((1 - 2 * margin) * petSize);
     const restHX = (box.max.x - box.min.x) / 2;
-    const tightHalfW = Math.max(Math.abs(vx0), Math.abs(vx1), restHX) + 2 * PXest;
+    // At a side view, the tail is closer to the perspective camera than the bind-box centre.
+    const tightHalfW = Math.max(Math.abs(vx0), Math.abs(vx1), restHX) * 1.17 + 2 * PXest;
     const fullHalfW = Math.max(
       restHX * SQUASH_X,
       (x1 - x0) / 2,
       restHX * Math.cos(TILT_RAD) + restTop * Math.sin(TILT_RAD)
     ) + SIDE_PX * PXest;
-    const halfW = tightHalfW + (fullHalfW - tightHalfW) * k;
+    const halfW = tightHalfW + (Math.max(fullHalfW, tightHalfW) - tightHalfW) * k;
+    // The front-facing tail swings toward the lens on the left. Reserve that
+    // side once at layout time, not by zooming the camera on each stroke.
+    const frontFacing = Math.max(0, Math.cos(viewYaw));
+    const tailAllowance = tightHalfW * .16 * (1 - k) * frontFacing ** 4;
 
-    const tightY0 = Math.min(vy0, box.min.y) - (3 + SHADOW_PX * 0.35) * PXest;
+    const tightY0 = Math.min(vy0, box.min.y) - restTop * 0.17 - (FLOAT_AMP_PX + SHADOW_PX * 0.5) * PXest;
     const fullY0 = Math.min(y0, box.min.y) - (FLOAT_AMP_PX + 4 + SHADOW_PX) * PXest;
-    const tightY1 = Math.max(vy1, restTop) + 3 * PXest;
-    const fullY1 = Math.max(y1 * SQUASH_Y, restTop * 0.8 + JUMP_PX * PXest) + (FLOAT_AMP_PX + 4) * PXest;
+    // Jump stretches vertically before Landing, unlike the shorter, shrinking spin.
+    const jumpTop = restTop * 1.65 + (JUMP_PX + FLOAT_AMP_PX) * PXest;
+    const tightY1 = Math.max(vy1, jumpTop) + 3 * PXest;
+    const fullY1 = Math.max(y1 * SQUASH_Y + FLOAT_AMP_PX * PXest, jumpTop) + 4 * PXest;
     envBox = {
-      x0: -halfW, x1: halfW,
+      x0: -halfW - tailAllowance, x1: halfW,
       y0: tightY0 + (fullY0 - tightY0) * k,
       y1: tightY1 + (fullY1 - tightY1) * k,
     };
@@ -806,15 +744,18 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
     const envW = envBox.x1 - envBox.x0, envH = envBox.y1 - envBox.y0;
     const a = w / h;
     const margin = viewMargin();
-    const visibleH = Math.max(envH, envW / a) / (1 - 2 * margin);
-    const dist = visibleH / (2 * Math.tan(15 * D2R)); // fov 30°
-    const cx = (envBox.x0 + envBox.x1) / 2, cy = (envBox.y0 + envBox.y1) / 2;
+    // In the sidebar, frame the body more tightly but keep the same world-space
+    // motion as on the desktop. Leave extra room above the head for jumps.
+    const sidebar = inSidebar();
+    const visibleH = sidebar ? Math.max(restTop * 2.35, envW / a) : Math.max(envH, envW / a) / (1 - 2 * margin);
+    const dist = visibleH / (2 * Math.tan(THREE.MathUtils.degToRad(15))); // fov 30°
+    const cx = (envBox.x0 + envBox.x1) / 2, cy = sidebar ? restTop * 0.76 : (envBox.y0 + envBox.y1) / 2;
     camera.aspect = a;
     camera.updateProjectionMatrix();
     camera.position.set(cx, cy, dist);
     camera.lookAt(cx, cy, 0);
     camera.updateMatrixWorld(true);
-    PX = visibleH / h; // 1 css px 的世界单位（动作位移轨道换算用）
+    PX = sidebar ? envW / ((1 - 2 * margin) * Math.max(petSize, 320)) : visibleH / h;
   }
 
   // ---- 性能模式：软渲染老机器（如 HD 3000 核显走 SwiftShader）降像素+限帧，CPU 占用可降 6~7 倍 ----
@@ -900,7 +841,7 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
     const envW = envBox.x1 - envBox.x0, envH = envBox.y1 - envBox.y0;
     const w = Math.round(petSize);
     const h = Math.round(petSize * envH / envW);
-    if (!shapeSettled(w, h)) {
+    if (!inSidebar() && !shapeSettled(w, h)) {
       // win:shape 语义：只要目标内容尺寸，位置主进程按底边中心锚定（幂等，重复发不漂移）
       console.log(`[pet3d:layout] ${w}x${h}`);
       sendShape(w, h);
@@ -922,320 +863,78 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   const groundV = new THREE.Vector3();
   const shadowPos = { x: 0, y: 0 };
   const bubblePos = { x: 0, y: 0 };
+  const tipPosition = { x: 0, y: 0 };
+  const headPosition = { x: 0, y: 0 };
+  const anchorPoint = new THREE.Vector3();
   function projectToClient(x, y, z, out) {
     projV.set(x, y, z).project(camera);
     out.x = (projV.x + 1) / 2 * window.innerWidth;
     out.y = (1 - projV.y) / 2 * window.innerHeight;
   }
 
-  // ---- 播放动作：官方剪辑优先（语义映射 → 同名匹配），否则走程序化关键帧 ----
-  // 语义映射表（实机校准改这里）：value = anims.json key 字符串，或 { clips: [key,...] 连播, proc: 'act-xxx' 程序化叠加 }
-  // 不在表里的动作名直接当官方 key 试播（pet3d.play("Hit")）；都没有再退化程序化
-  const OFFICIAL_ACTION_MAP = {
-    'act-wiggle': { clips: ['Roar01AS', 'Roar01Loop', 'Roar01BS'] }, // 完整吼叫 = 起→循环→收（游戏内原样）
-    'act-hop': { clips: ['Jump', 'Landing'], proc: 'hop-lift' }, // 官方跳+落地 + 程序化腾空弧线
-    'act-tilt': 'Talk01',     // 疑惑歪头 → 说话动作
-    // act-duang（果冻 Q 弹）/ act-spin（360° 转体）官方剪辑无对应，保持程序化
-    // （Falldown 平视角度是脸埋地里，观感不对，不接）
-  };
-  let standbyAction = null; // StandBy 常驻循环打底
-  let blinkTimer = 0;
-
-  // 官方 StandBy 常驻待机循环（骨骼动画与 modelRoot 程序化变换分层，互不干扰）
-  function startStandby() {
-    if (!mixer || !officialClips.StandBy) return;
-    standbyAction = mixer.clipAction(officialClips.StandBy);
-    standbyAction.setLoop(THREE.LoopRepeat, Infinity);
-    standbyAction.play();
+  function capabilities() {
+    return player?.capabilities() || { backend: '3d', generation: cakeToken, ready: false, clipKeys: [] };
   }
 
-  // ---- 表情层：主 mixer 更新后直接采样官方表情轨道，避免双 mixer 抢写眼睑 ----
-  let exprPlayback = null;
-  let exprHold = null;
-  let defaultEyePose = null;
-  function captureDefaultEyePose(clip) {
-    const pose = new Map();
-    if (!clip) return pose;
-    for (const track of clip.tracks) {
-      const binding = new THREE.PropertyBinding(currentEntry.inner, track.name);
-      binding.bind();
-      if (!pose.has(binding.node)) pose.set(binding.node, {
-        position: binding.node.position.clone(),
-        quaternion: binding.node.quaternion.clone(),
-        scale: binding.node.scale.clone(),
-      });
+  // Project after render so that skinning, viewing angle and float all belong to this frame.
+  function drawTailEffects(frame) {
+    if (!frame) return motionEffects.clear();
+    anchorPoint.set(0, restTop, 0).applyMatrix4(modelRoot.matrixWorld);
+    projectToClient(anchorPoint.x, anchorPoint.y, anchorPoint.z, headPosition);
+    if (!player.getTailTip(anchorPoint)) {
+      const [horizontal, vertical, depth] = frame.points.at(-1);
+      anchorPoint.set(horizontal, vertical, depth).multiplyScalar(TARGET_H / 5).applyMatrix4(modelRoot.matrixWorld);
     }
-    return pose;
+    projectToClient(anchorPoint.x, anchorPoint.y, anchorPoint.z, tipPosition);
+    motionEffects.draw(frame, tipPosition, headPosition);
   }
-  function makeExprPlayback(clip, hold) {
-    return {
-      clip, hold, time: 0,
-      tracks: clip.tracks.map((track) => {
-        const binding = new THREE.PropertyBinding(currentEntry.inner, track.name);
-        binding.bind();
-        const base = defaultEyePose && defaultEyePose.get(binding.node);
-        return {
-          binding,
-          interpolant: track.createInterpolant(),
-          position: (base ? base.position : binding.node.position).clone(),
-          quaternion: (base ? base.quaternion : binding.node.quaternion).clone(),
-          scale: (base ? base.scale : binding.node.scale).clone(),
-        };
-      }),
-    };
-  }
-  function restoreExprPlayback(reason = 'clear') {
-    if (!exprPlayback) return;
-    diag('expression.end', { clip: exprPlayback.clip.name, time: Number(exprPlayback.time.toFixed(3)), reason });
-    const restored = new Set();
-    for (const p of exprPlayback.tracks) {
-      const node = p.binding.node;
-      if (!node || restored.has(node)) continue;
-      restored.add(node);
-      node.position.copy(p.position);
-      node.quaternion.copy(p.quaternion);
-      node.scale.copy(p.scale);
+
+  // Legacy tools and the mobile glue still call play(name, onDone). UI previews only accept registry IDs.
+  function play(name, onDone) {
+    if (!player || !available || animFrozen || hidden || draggingMove) { onDone?.(); return false; }
+    const known = registry.get(name);
+    if (known && window.cakeMotion) {
+      const result = window.cakeMotion.dispatch({ type: 'preview', id: name });
+      if (result.accepted) result.finished.then(() => onDone?.());
+      else onDone?.();
+      return result.accepted;
     }
-    exprPlayback = null;
-    exprHold = null;
-  }
-  function applyExprPlayback(dt) {
-    if (!exprPlayback) return;
-    const p = exprPlayback;
-    p.time += dt;
-    const t = p.clip.duration > 0 ? Math.min(p.time, p.clip.duration) : 0;
-    for (const track of p.tracks) track.binding.setValue(track.interpolant.evaluate(t), 0);
-    if (!p.hold && p.time >= p.clip.duration) restoreExprPlayback('finished');
-  }
-  function playExpr(clip, hold) {
-    if (!currentEntry || !clip) return;
-    restoreExprPlayback('interrupt');
-    exprPlayback = makeExprPlayback(clip, hold);
-    exprHold = hold ? exprPlayback : null;
-    diag('expression.start', { clip: clip.name, duration: clip.duration, hold, tracks: clip.tracks.length });
-  }
-  function setExpression(key) { playExpr(officialClips[key], true); }
-  // 复位时恢复官方睁眼基准并交还 StandBy；DefaultEye 是空剪辑，不能用于复位。
-  function clearExpression() { restoreExprPlayback('clear'); }
-
-  // 官方眨眼：每 3~7 秒播一次；保留原始眼皮/半闭眼球轨道，不自行改姿势或时序
-  function scheduleBlink() {
-    clearTimeout(blinkTimer);
-    if (!mixer || !officialClips.Blink) return;
-    blinkTimer = setTimeout(() => {
-      if (mixer && !document.hidden && !exprHold) playExpr(officialClips.Blink, false);
-      scheduleBlink();
-    }, 3000 + Math.random() * 4000);
-  }
-
-  // 程序化动作启动。轮换规则（用户定）：同一时刻只用一个动作源——
-  // 程序化动作独占时 StandBy 淡出（播完由 tick 淡回），不再骨架+程序双层叠加（叠了像海绵）
-  function startProc(defName, onDone) {
-    const def = ACTIONS3D[defName];
-    if (!def) { if (onDone) onDone(); return false; }
-    stopChain(); // 官方连播进行中时打断（否则转圈会和吼叫同时播——互斥规则的两个方向都要堵）
-    if (curAction && curAction.onDone) curAction.onDone(); // 打断旧动作，对齐摘类语义
-    curAction = { def, start: performance.now(), onDone };
-    if (standbyAction) standbyAction.fadeOut(0.25);
+    const info = capabilities();
+    const recipe = known ? registry.resolve(name, 'preview', info) :
+      info.clipKeys.includes(name) && !['StandBy','Blink','CloseEye'].includes(name) ? { clips: [name] } : null;
+    if (!recipe) { onDone?.(); return false; }
+    const previous = player.debugInfo().playId;
+    if (previous != null) player.cancel(previous, 'replaced');
+    player.start({ ...recipe, generation: cakeToken }, --legacySerial).then(() => onDone?.());
     return true;
   }
 
-  function resumeStandby() {
-    if (standbyAction) standbyAction.reset().fadeIn(0.25).play();
-  }
-
-  function play(name, onDone) {
-    const originalDone = onDone;
-    let ended = false;
-    const done = () => {
-      if (ended) return;
-      ended = true;
-      diag('action.end', { name, cake: window.currentCakeId || null });
-      if (originalDone) originalDone();
-    };
-    diag('action.start', { name, cake: window.currentCakeId || null });
-    if (!available) { done(); return false; }
-    const clipName = String(name).replace(/^(act-|idle-)/, '');
-    if (mixer && currentEntry) {
-      const mapped = OFFICIAL_ACTION_MAP[name];
-      const spec = typeof mapped === 'string' ? { clips: [mapped] } : mapped;
-      const clips = spec ? (spec.clips || []).map((k) => officialClips[k]).filter(Boolean) : [];
-      const single = !spec && (officialClips[name] ||
-        currentEntry.clips.find((c) => c.name === clipName || c.name === name));
-      if (single) clips.push(single);
-      if (clips.length) {
-        // 官方剪辑（可连播）+ 可选程序化叠加；onDone 在两者都结束后只调一次
-        let procDone = !(spec && spec.proc);
-        let clipDone = false;
-        const fin = () => { if (procDone && clipDone) done(); };
-        if (spec && spec.proc) startProc(spec.proc, () => { procDone = true; fin(); });
-        playChain(clips, () => { clipDone = true; fin(); });
-        return true;
-      }
-    }
-    return startProc(name, done);
-  }
-
-  // 连播：首段与 StandBy 交叉淡化；段间/末段定格末帧交叉淡出——
-  // 直接 stop 会让骨骼瞬间回落绑定姿势（总权重 <1 时 mixer 填 bind pose），就是用户看到的「抽搐」
-  let chainRunning = false;
-  let chainGen = 0;       // 连播代际：被打断的旧链 next() 自动失效（否则两条链混播）
-  let chainCur = null;    // 连播当前段 action（打断时淡出）
-  let chainOnDone = null; // 连播完成回调（打断时调用，对齐摘类语义）
-  function stopChain() {
-    if (!chainRunning) return;
-    chainRunning = false;
-    chainGen++;
-    const cb = chainOnDone; chainOnDone = null;
-    // 动作对象按剪辑复用（mixer.clipAction 缓存）：延时 stop 前必须确认它没被新链重启，
-    // 否则会把新链的当前段停掉，新链永远等不到 finished（卡死）
-    if (chainCur) { const a = chainCur; chainCur = null; a.fadeOut(0.15); setTimeout(() => { if (!a.isRunning()) a.stop(); }, 300); }
-    if (cb) cb();
-  }
-  function playChain(clips, onDone) {
-    if (curAction && curAction.onDone) curAction.onDone();
-    curAction = null;
-    stopChain(); // 打断旧连播（连续点同一动作时旧链的 finished 回调还会推进，必须作废）
-    chainRunning = true;
-    const gen = chainGen; // stopChain 已递增，取到的即是新代际
-    chainOnDone = onDone;
-    let i = 0;
-    let prevAction = null;
-    const next = () => {
-      if (gen !== chainGen) return; // 已被打断的旧链不再推进
-      if (i >= clips.length) {
-        chainRunning = false;
-        chainGen++;
-        chainOnDone = null;
-        chainCur = null;
-        resumeStandby();
-        if (prevAction) { // 末段定格帧与 StandBy 交叉淡化 0.25s，然后再真正 stop
-          const last = prevAction;
-          last.fadeOut(0.25);
-          setTimeout(() => { if (!last.isRunning()) last.stop(); }, 400); // 被新链重启则不 stop（对象复用）
-        }
-        if (onDone) onDone();
-        return;
-      }
-      const a = mixer.clipAction(clips[i++]);
-      chainCur = a;
-      a.reset().setLoop(THREE.LoopOnce, 1);
-      a.clampWhenFinished = true; // 播完定格末帧，交给下一段/待机交叉淡化
-      if (standbyAction && i === 1) { standbyAction.fadeOut(0.15); a.fadeIn(0.15); }
-      else if (prevAction) { prevAction.fadeOut(0.12); a.fadeIn(0.12); }
-      a.play();
-      const onFin = (e) => {
-        if (e.action !== a) return;
-        mixer.removeEventListener('finished', onFin);
-        prevAction = a; // 不 stop：定格帧参与交叉淡化
-        next();
-      };
-      mixer.addEventListener('finished', onFin);
-    };
-    next();
-  }
-
-  // ---- 拖动走路：拖动窗口时播 MoveAS→Move 循环，松手淡回 StandBy ----
-  let moveLoopAction = null;   // Move 循环 action
-  let moveStarting = false;    // MoveAS 起步播放中
-  let draggingMove = false;    // 拖动进行中（松手后 MoveAS 播完也不再进循环）
-  let lastMovePulse = 0;       // 最近一次拖动位移（拖静止超时就停走路，不再一直跳）
-  function dragPulse() {
-    lastMovePulse = performance.now();
-    // 静止超时把走路停掉了的话，重新起步
-    if (available && draggingMove && !moveLoopAction && !moveStarting && mixer && officialClips.Move) {
-      if (standbyAction) standbyAction.fadeOut(0.15);
-      moveLoopAction = mixer.clipAction(officialClips.Move);
-      moveLoopAction.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.15).play();
-    }
-  }
   function dragStart() {
-    if (!available || !mixer || !officialClips.Move || moveLoopAction || moveStarting) return;
-    diag('gesture.dragStart', { cake: window.currentCakeId || null });
+    if (!available || animFrozen) return;
     draggingMove = true;
-    lastMovePulse = performance.now();
-    if (standbyAction) standbyAction.fadeOut(0.2);
-    const startLoop = () => {
-      moveLoopAction = mixer.clipAction(officialClips.Move);
-      moveLoopAction.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.1).play();
-    };
-    if (officialClips.MoveAS) {
-      moveStarting = true;
-      const a = mixer.clipAction(officialClips.MoveAS);
-      a.reset().setLoop(THREE.LoopOnce, 1).play();
-      const onFin = (e) => {
-        if (e.action !== a) return;
-        mixer.removeEventListener('finished', onFin);
-        a.stop();
-        moveStarting = false;
-        if (draggingMove) startLoop();
-      };
-      mixer.addEventListener('finished', onFin);
-    } else {
-      startLoop();
-    }
+    player?.dragPulse(true);
+  }
+  function dragPulse() {
+    if (draggingMove) player?.dragPulse();
   }
   function dragEnd() {
     diag('gesture.dragEnd', { cake: window.currentCakeId || null });
     draggingMove = false;
-    if (moveLoopAction) { moveLoopAction.fadeOut(0.2); moveLoopAction = null; }
-    // 连播/程序化动作独占中则不抢戏，否则淡回待机
-    if (!chainRunning && !curAction) resumeStandby();
+    player?.stopWalking();
     // 拖动期间压住的假 resize（OS 边距累积）统一 settle：窗口贴回包络、相机重 fit
     if (available) { updateBuffer(); fitCamera(); layoutShadow(); layout(); }
   }
 
   // ---- 主循环：常驻浮动 + 动作叠加 + 影子 + 流光淡入淡出 ----
-  // 动作轨道采样（tick 和静态包络预算共用）：返回该进度下的 transform 增量
-  function sampleAction(def, p) {
-    const out = { py: 0, px: 0, rx: 0, ry: 0, rz: 0, sx: 1, sy: 1, sz: 1 };
-    const tr = def.t;
-    for (const k in tr) {
-      const v = sampleTrack(tr[k], p);
-      if (k === 'py') out.py = v;
-      else if (k === 'px') out.px = v;
-      else if (k === 'rz') out.rz = v * D2R;
-      else if (k === 'ry') out.ry = v * D2R;
-      else if (k === 'rx') out.rx = v * D2R;
-      else if (k === 'sx') out.sx = v;
-      else if (k === 'sy') out.sy = v;
-      else if (k === 'sz') out.sz = v;
-    }
-    if (!tr.sz) out.sz = out.sx; // 厚度跟随横向缩放，果冻感更自然
-    return out;
-  }
-
   function tick(now) {
     const dt = animFrozen ? 0 : Math.min(0.1, (now - lastT) / 1000);
     lastT = now;
     const t = now / 1000;
 
-    // 拖动但静止超过 0.35s：停走路循环淡回待机（按住不动还一直跳观感很怪）
-    if (draggingMove && moveLoopAction && now - lastMovePulse > 350) {
-      moveLoopAction.fadeOut(0.25);
-      moveLoopAction = null;
-      if (!chainRunning && !curAction) resumeStandby();
-    }
-
-    // 常驻 float：position.y 正弦（冻结时静止，截图不飘）
-    let py = animFrozen ? 0 : Math.sin(t * Math.PI * 2 / FLOAT_PERIOD) * FLOAT_AMP_PX;
-    let px = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1;
-
-    if (curAction && !animFrozen) {
-      const p = (now - curAction.start) / 1000 / curAction.def.dur;
-      if (p >= 1) {
-        const cb = curAction.onDone;
-        curAction = null; // 静态包络下动作不影响窗口，无需触发 shape
-        if (!chainRunning) resumeStandby(); // 程序化动作独占结束，StandBy 淡回（连播还在跑则不动）
-        if (cb) cb();
-      } else {
-        const a = sampleAction(curAction.def, p);
-        px = a.px; py += a.py;
-        rx = a.rx; ry = a.ry; rz = a.rz;
-        sx = a.sx; sy = a.sy; sz = a.sz;
-      }
-    }
-
+    const pose = player?.update(dt) || restPose;
+    const { px, rx, ry, rz, sx, sy, sz } = pose;
+    motionLiftPx = pose.py;
+    const py = animFrozen ? 0 : motionLiftPx + Math.sin(t * Math.PI * 2 / FLOAT_PERIOD) * FLOAT_AMP_PX;
     modelRoot.position.set(px * PX, py * PX, 0);
     modelRoot.rotation.set(rx, ry, rz);
     modelRoot.scale.set(sx, sy, sz);
@@ -1252,9 +951,8 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
       glowMat.uniforms.uHue.value = t * 0.12;
     }
 
-    if (mixer) mixer.update(dt);
-    applyExprPlayback(dt); // 表情轨道最后写入，眨眼/眯眼不被 StandBy 抢写
     renderer.render(scene, camera);
+    drawTailEffects(pose.tail);
     if (!firstFrameDone) {
       firstFrameDone = true;
       console.timeEnd('[pet3d] 启动→首帧');
@@ -1294,9 +992,12 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   }
 
   // 窗口隐藏时停 rAF 省电
-  document.addEventListener('visibilitychange', () => {
+  function setHidden(value) {
+    hidden = value;
     if (!available) return;
-    if (document.hidden) {
+    if (hidden) {
+      motionEffects.clear();
+      player?.reset('hidden');
       cancelAnimationFrame(rafId);
       rafId = 0;
     } else if (!rafId) {
@@ -1304,7 +1005,9 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
       lastRenderT = 0; // 恢复后必渲染一帧，不吃限帧闸门
       rafId = requestAnimationFrame(loop);
     }
-  });
+  }
+  // Mobile WebView has no Electron visibility bridge.
+  if (!window.api.onPetVisible) document.addEventListener('visibilitychange', () => setHidden(document.hidden));
 
   // ---- 命中检测：canvas 铺满窗口，client 坐标直接换算 NDC + Raycaster 精判 ----
   function hitTest(clientX, clientY) {
@@ -1346,6 +1049,7 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   // ---- 2D 回退的异形窗口：窗口贴整个 #app 容器（3D 模式窗口由 layout() 一次冻结）----
   // cake.js applyZoom 在 2D 缩放后调用 refreshShape2D 重贴
   function updateShape2D() {
+    if (inSidebar()) return;
     const r = appEl.getBoundingClientRect();
     // 只发目标内容尺寸；底边中心锚定在主进程统一处理（2D/3D 同一锚点，互切落脚点不动）
     const w = Math.ceil(r.width), h = Math.ceil(r.height);
@@ -1477,7 +1181,7 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
     });
 
     lastT = performance.now();
-    rafId = requestAnimationFrame(loop);
+    if (!hidden) rafId = requestAnimationFrame(loop);
     resolveReady();
     console.log('[pet3d] WebGL 初始化成功');
   }
@@ -1485,6 +1189,8 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
   window.pet3d = {
     ready,
     get available() { return available; },
+    refreshLayout: layout,
+    setHidden,
     setCake,
     play,
     glow(ms) { glowUntil = performance.now() + (ms || 1500); },
@@ -1497,11 +1203,22 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
       window.api.setConfig({ viewYaw: 0, viewPitch: 0 });
       diag('view.reset');
     },
-    // 表情层：眯眼笑等保持表情（'CloseEye'），复位回待机眼睑
-    setExpression,
-    clearExpression,
-    // 官方剪辑是否可用（接线方降级用）
-    hasClip(key) { return !!officialClips[key]; },
+    capabilities,
+    start(plan, playId) {
+      if (!player || !available || animFrozen) throw new Error('3D not ready');
+      const previous = player.debugInfo().playId;
+      if (previous < 0) player.cancel(previous, 'replaced');
+      return player.start(plan, playId);
+    },
+    cancel(playId, reason) {
+      if (!player?.cancel(playId, reason)) return false;
+      motionEffects.clear();
+      return true;
+    },
+    dispose() { ++cakeToken; releasePlayer('disposed'); },
+    setExpression: key => player?.setExpression(key, key !== 'Blink'),
+    clearExpression: () => player?.clearExpression(),
+    hasClip: key => capabilities().clipKeys.includes(key),
     // 拖动窗口走路：interact.js 在拖动开始/结束时调，拖动中每个位移调 dragPulse
     dragStart,
     dragEnd,
@@ -1520,29 +1237,34 @@ import { clone as skeletonClone } from './vendor/three/utils/SkeletonUtils.js';
     setRenderMode,
     get renderMode() { return userMode; },
     // 动画冻结（capture-front.py 截图用）：true 时所有动画/浮动静止，渲染继续
-    setAnimFrozen(v) { animFrozen = !!v; },
+    setAnimFrozen(value) {
+      animFrozen = !!value;
+      window.cakeMotion?.updateContext({ frozen: animFrozen });
+      if (animFrozen) {
+        motionEffects.clear();
+        player?.reset('frozen');
+      }
+    },
     // 调试开关：模拟软渲染（CDP 验证 auto→saver 链路用）
     _forceSoftGL(v) { softGL = !!v; applyPerf(); },
     // 验收/排查用：当前包络与取景参数 + GL 渲染器/性能模式（弱机排障让用户发这个）
     debugInfo() {
       const effMode = perfMode === 'auto' ? (softGL ? 'saver' : 'high') : perfMode;
       return { envBox, restTop, PX, petSize, win: [window.innerWidth, window.innerHeight],
-        chainRunning, procRunning: !!curAction, moving: !!(moveLoopAction || moveStarting), animFrozen,
-        exprHold: !!exprHold, exprClip: exprPlayback ? exprPlayback.clip.name : null,
-        exprTime: exprPlayback ? Number(Math.min(exprPlayback.time, exprPlayback.clip.duration).toFixed(3)) : 0,
-        exprRunning: !!exprPlayback,
-        exprWeight: exprPlayback ? 1 : 0,
-        exprEnabled: !!exprPlayback,
-        exprPaused: false,
-        exprDuration: exprPlayback ? exprPlayback.clip.duration : 0,
-        standbyRunning: standbyAction ? standbyAction.isRunning() : false,
-        standbyWeight: standbyAction ? Number(standbyAction.getEffectiveWeight().toFixed(3)) : 0,
+        animFrozen, motionLiftPx, ...player?.debugInfo(),
+        tailTip: { ...tipPosition },
+        modelReady: !!player, repairedPositions: currentEntry?.motion?.repaired || 0,
         glRenderer: glRendererStr, softGL, perfMode, effMode, effSSAA,
         fpsCap: frameInterval ? Math.round(1000 / frameInterval) : 60, frameCount };
     },
-    // 官方动画验收用：已加载剪辑清单 + 动作语义映射（实机观感校准后改 OFFICIAL_ACTION_MAP）
     anims() {
-      return { official: Object.keys(officialClips), map: OFFICIAL_ACTION_MAP, standby: !!standbyAction };
+      const map = {};
+      for (const action of registry.list('click')) {
+        const { body } = action.recipe;
+        if (body.clips) map[action.id] = body.clips.length === 1 ? body.clips[0] : { clips: body.clips, proc: body.lift };
+      }
+      const official = capabilities().clipKeys;
+      return { official, map, standby: official.includes('StandBy') };
     },
   };
 

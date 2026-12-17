@@ -43,8 +43,8 @@ test('failure counting handles reordered arguments, parallel results and interve
   }
 });
 
-// Exercise the actual headless profile and inspect the OpenAI wire payload, not just tools.definitions().
-async function runProfile(context, { videoOnly, approve = true, missing = false }) {
+// Verify the model's actual tool list, not just the local registry.
+async function runProfile(context, { videoOnly, approve = true, missing = false, reader = 'advance_fetch' }) {
   const dataDirectory = files.mkdtempSync(path.join(os.tmpdir(), 'catcake-policy-'));
   context.after(() => files.rmSync(dataDirectory, { recursive: true, force: true, maxRetries: 3 }));
   const requests = [];
@@ -57,7 +57,7 @@ async function runProfile(context, { videoOnly, approve = true, missing = false 
     requests.push(body.tools?.map(tool => tool.function.name) || []);
     const index = requests.length;
     const toolCall = index <= (videoOnly ? 1 : 4);
-    const name = videoOnly ? videoTool : 'advance_fetch';
+    const name = videoOnly ? videoTool : reader;
     const parameters = videoOnly ? { prompt: 'paper boat' } : {
       url: `${index === 2 ? 'https' : 'http'}://${index === 3 ? 'localhost' : '127.0.0.1'}:8189/system_stats`,
     };
@@ -141,4 +141,12 @@ test('normal work retains search, but the actual loopback denial stops the fourt
   assert.ok(report.requests.every(tools => !tools.some(tool => /^mcp__(?:qq|chatlab|tulpa)__/.test(tool))));
   assert.equal(report.policy.at(-1).reason, 'target_denied');
   assert.equal(report.requests.length, 3);
+});
+
+test('native web_fetch is visible but cannot be used to retry a private target', async context => {
+  const report = await runProfile(context, { videoOnly: false, reader: 'web_fetch' });
+  assert.ok(report.requests[0].includes('web_fetch'));
+  const results = report.events.filter(event => event.type === 'tool_result');
+  assert.deepEqual(results.map(event => event.error?.code), Array(3).fill('WEB_BLOCKED_URL'));
+  assert.equal(report.policy.at(-1).reason, 'target_denied');
 });

@@ -27,8 +27,18 @@ const {
   isLocalManagedProvider,
 } = require('./model-providers.cjs');
 const { formatToolCallSummary, formatToolStepText } = require('./renderer/markdown.js');
-const { readSearchSummary, formatSearchSummary } = require('./dsh-search-summary.cjs');
+const { readSearchSummary, formatSearchSummary, describeWebFailure, searchReaction } = require('./dsh-search-summary.cjs');
+const { readUserPatchEntries } = require('./dsh-tools-service.cjs');
+const {
+  supportsComputerUse, computerUseScope, requestsSlipwing, hasBundledAnimator, answerComputerUseApproval, describeComputerUseActivity, updateComputerUseActivity,
+} = require('./dsh-computer-use.cjs');
 const { MemoryStore, MEMORY_MODES, restoreMode, isPrivateModel, extractCandidate, rankMemories, buildMemoryContext, recallTurns } = require('./dsh-memory.cjs');
+const {
+  readDshSessionSnapshot,
+  rewindDshSession,
+  resolveTurnSpan,
+  countLegacyDshTurns,
+} = require('./dsh-recall.cjs');
 
 const ARCHIVE_ID_RE = /^conversation-[a-zA-Z0-9_-]{1,80}$/;
 const ARCHIVE_FILE_RE = /^(conversation-[a-zA-Z0-9_-]{1,80})\.json$/;
@@ -152,6 +162,7 @@ function privateLaunchEnvironment() {
 }
 
 const POLICY_ERRORS = new Map([
+  ['slipwing_unavailable', 'Slipwing 工具未能单独加载，本轮已停止。请检查本地安装并重启猫糕，不会改用 CUA 或命令行。'],
   ['qq_unavailable', 'QQ 中间件的只读工具未能单独加载，已停止。'],
   ['qq_step_limit', 'QQ 查询已达到本轮步数上限，请缩小查询范围。'],
   ['h3_unavailable', 'H3 工具未就绪，已停止。请检查本地视频工具注册。'],
@@ -218,7 +229,7 @@ function resolveLoopbackTelemetryConfig(active, secretEnv = {}, customFetch = nu
 }
 
 class DshRunner extends EventEmitter {
-  constructor({ harnessDirectory, workspaceDirectory, nodeExecutable, dataDirectory, entryPoint, maxSearchQueries, maxLocalConcurrency, compactionRatio, reasoningEffort, contextWindow, providersStore, telemetryFetch, telemetryPollMs, hostPid, questionBridge, searchAuthStore, prepareExtensions, preloadModel, planQqSearch }) {
+  constructor({ harnessDirectory, workspaceDirectory, nodeExecutable, dataDirectory, entryPoint, maxSearchQueries, maxLocalConcurrency, compactionRatio, reasoningEffort, contextWindow, providersStore, telemetryFetch, telemetryPollMs, hostPid, questionBridge, approveComputerUse, searchAuthStore, prepareExtensions, preloadModel, planQqSearch }) {
     super();
     this.configuration = {
       harnessDirectory,
@@ -237,6 +248,7 @@ class DshRunner extends EventEmitter {
     this.questionBridge = questionBridge && questionBridge.url
       ? { url: String(questionBridge.url), token: String(questionBridge.token || '') }
       : null;
+    this.approveComputerUse = approveComputerUse;
     this.searchAuthStore = searchAuthStore;
     this.planQqSearch = planQqSearch;
     this.prepareExtensions = prepareExtensions;
@@ -271,6 +283,9 @@ class DshRunner extends EventEmitter {
       this.restoreWorkspaceMetadata(this.state, saved);
     }
     this.activeRuns = new Map();
+    this.archiveSummaries = new Map();
+    this._recallingConversations = new Set();
+    this._preparingSend = new Set();
     this._lastCompletion = null;
   }
 
@@ -312,6 +327,7 @@ class DshRunner extends EventEmitter {
     targetState.memoryMode = restoreMode(savedRecord.memoryMode);
     targetState.sessionMemoryIds = Array.isArray(savedRecord.sessionMemoryIds) ? savedRecord.sessionMemoryIds : [];
     targetState.sessionHasLocalTools = savedRecord.sessionHasLocalTools === true;
+    targetState.sessionComputerUseScope = savedRecord.sessionComputerUseScope || '';
     targetState.memoryNotice = savedRecord.memoryNotice || '';
     targetState.videoTask = savedRecord.videoTask === true;
     if (savedRecord.previousSessionId && isValidSessionId(savedRecord.previousSessionId)) {
@@ -406,6 +422,9 @@ class DshRunner extends EventEmitter {
   listConversations() {
     const entries = new Map();
     const activeRuns = this.getActiveRunsList();
+    const inMemory = new Set(activeRuns.map(run => run.state.archiveKey));
+    if (this.state.messages.length || this.state.sessionId) inMemory.add(this.state.archiveKey);
+    const summaries = new Map();
     let files = [];
     try {
       files = fs.readdirSync(this.configuration.dataDirectory);
@@ -416,12 +435,22 @@ class DshRunner extends EventEmitter {
       const match = ARCHIVE_FILE_RE.exec(fileName);
       if (!match) continue;
       const id = match[1];
+      if (inMemory.has(id)) continue;
       const filePath = path.join(this.configuration.dataDirectory, fileName);
       try {
+        // Telemetry and CUA actions publish often. Don't parse all archived
+        // chats for each update. Keep only their public sidebar summaries.
+        const stat = fs.statSync(filePath);
+        const revision = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+        const previous = this.archiveSummaries.get(id);
+        if (previous?.revision === revision) {
+          entries.set(id, { ...previous.summary });
+          summaries.set(id, previous);
+          continue;
+        }
         const saved = JSON.parse(fs.readFileSync(filePath, 'utf8'));
         if (!Array.isArray(saved.messages) || saved.messages.length === 0 || !isValidSessionId(saved.sessionId)) continue;
-        const stat = fs.statSync(filePath);
-        entries.set(id, {
+        const summary = {
           id,
           sessionId: saved.sessionId || null,
           title: summarizeTitle(saved.messages),
@@ -429,11 +458,14 @@ class DshRunner extends EventEmitter {
           updatedAt: lastMessageTime(saved.messages, Math.round(stat.mtimeMs)),
           active: false,
           running: false,
-        });
+        };
+        entries.set(id, { ...summary });
+        summaries.set(id, { revision, summary });
       } catch {
         // Ignore partial or non-conversation JSON files when scanning history.
       }
     }
+    this.archiveSummaries = summaries;
     for (const run of activeRuns) {
       const runState = run.state;
       entries.set(runState.archiveKey, {
@@ -621,14 +653,15 @@ class DshRunner extends EventEmitter {
     this.emit('state', this.snapshot({ phase, detail }));
   }
 
-  publishRun(run, phase, detail) {
+  publishRun(run, phase, detail, searchCue) {
     run.state.phase = phase;
     run.state.detail = detail;
     const isTerminal = phase === 'completed' || phase === 'error' || phase === 'cancelled';
     if (isTerminal) {
       this.emit('state', this.snapshot({ phase, detail }));
     } else {
-      this.emit('state', this.snapshot());
+      // A live cue must not enter snapshots or replay when switching conversations.
+      this.emit('state', this.snapshot(), searchCue);
     }
   }
 
@@ -660,13 +693,15 @@ class DshRunner extends EventEmitter {
       memoryMode: targetState.memoryMode,
       sessionMemoryIds: targetState.sessionMemoryIds || [],
       sessionHasLocalTools: Boolean(targetState.sessionHasLocalTools),
+      sessionComputerUseScope: targetState.sessionComputerUseScope || '',
       memoryNotice: targetState.memoryNotice || '',
       sessionId: targetState.sessionId,
       // Keep a memory barrier, not the private prompt or answer, in plain chat archives.
       messages: targetState.messages.map(message => message.privateQq ? {
         id: message.id, role: message.role, time: message.time, memoryMode: 'off', privateQq: true,
+        ...(message.checkpoint ? { checkpoint: message.checkpoint } : {}),
         text: message.role === 'user' ? 'QQ 本机查询' : '私密内容未保存。',
-      } : message),
+      } : message.controlReadStartedAt === undefined ? message : { ...message, controlReadStartedAt: undefined }),
       ...(targetState.videoTask ? { videoTask: true } : {}),
       ...(targetState.previousSessionId ? { previousSessionId: targetState.previousSessionId } : {}),
       ...(targetState.metrics && typeof targetState.metrics === 'object' ? { metrics: targetState.metrics } : {}),
@@ -725,6 +760,13 @@ class DshRunner extends EventEmitter {
     }
     if (typeof extra.tool === 'string' && extra.tool) {
       entry.tool = extra.tool.slice(0, 200);
+      // Only keep web actions and the two fixed Slipwing labels, not arbitrary
+      // command lines or workflow parameters, when replacing running text.
+      if (['advance_fetch', 'web_fetch', 'mcp__slipwing__workflow_guide', 'mcp__slipwing__workflow_run'].includes(entry.tool)
+          || entry.tool.startsWith('mcp__browser__')) {
+        if (typeof extra.toolLabel === 'string') entry.toolLabel = extra.toolLabel.slice(0, 80);
+        if (typeof extra.toolTarget === 'string') entry.toolTarget = extra.toolTarget.slice(0, 64);
+      }
     }
     if (typeof extra.callId === 'string' && extra.callId) {
       entry.callId = extra.callId.slice(0, 120);
@@ -757,6 +799,12 @@ class DshRunner extends EventEmitter {
     }
     if (Array.isArray(extra.quotes) && extra.quotes.length > 0) {
       entry.quotes = normalizeQuotedSnippets(extra.quotes);
+    }
+    if (typeof extra.rawPrompt === 'string') {
+      entry.rawPrompt = extra.rawPrompt.slice(0, 32000);
+    }
+    if (extra.checkpoint && typeof extra.checkpoint === 'object') {
+      entry.checkpoint = extra.checkpoint;
     }
     targetState.messages.push(entry);
     targetState.messages = targetState.messages.slice(-200);
@@ -919,8 +967,8 @@ class DshRunner extends EventEmitter {
     if (typeof conversationId !== 'string' || !ARCHIVE_ID_RE.test(conversationId)) {
       throw new Error('Invalid conversation identifier.');
     }
-    if (this.getRunForArchiveKey(conversationId)) {
-      throw new Error('该对话正在后台执行任务，请先停止任务后再删除。');
+    if (this.getRunForArchiveKey(conversationId) || this._recallingConversations.has(conversationId)) {
+      throw new Error('该对话正在后台执行任务或撤回操作，请稍后再删除。');
     }
     const record = this.readConversationRecord(conversationId);
     const isCurrent = conversationId === this.state.archiveKey;
@@ -955,6 +1003,268 @@ class DshRunner extends EventEmitter {
     const snapshot = this.snapshot();
     this.emit('state', { ...snapshot, deletedId: conversationId, deletedCurrent: isCurrent });
     return { deletedId: conversationId, deletedWorkspace, snapshot };
+  }
+
+  captureLocalCheckpoint(targetState) {
+    return {
+      sessionId: targetState.sessionId || null,
+      previousSessionId: targetState.previousSessionId || null,
+      sessionSeq: null,
+      freshSession: false,
+      localOnly: true,
+      sessionMemoryIds: Array.isArray(targetState.sessionMemoryIds) ? [...targetState.sessionMemoryIds] : [],
+      sessionHasLocalTools: Boolean(targetState.sessionHasLocalTools),
+      sessionComputerUseScope: targetState.sessionComputerUseScope || '',
+      videoTask: Boolean(targetState.videoTask),
+      memoryNotice: targetState.memoryNotice || '',
+      metrics: targetState.metrics ? structuredClone(targetState.metrics) : null,
+    };
+  }
+
+  applyCheckpointMetadata(targetState, cp) {
+    targetState.sessionMemoryIds = Array.isArray(cp.sessionMemoryIds) ? [...cp.sessionMemoryIds] : [];
+    targetState.sessionHasLocalTools = Boolean(cp.sessionHasLocalTools);
+    targetState.sessionComputerUseScope = cp.sessionComputerUseScope || '';
+    targetState.videoTask = Boolean(cp.videoTask);
+    targetState.memoryNotice = cp.memoryNotice || '';
+    targetState.metrics = cp.metrics ? structuredClone(cp.metrics) : null;
+    if (cp.previousSessionId && isValidSessionId(cp.previousSessionId)) {
+      targetState.previousSessionId = cp.previousSessionId;
+    } else {
+      delete targetState.previousSessionId;
+    }
+  }
+
+  inspectRecall({ archiveKey, messageId } = {}) {
+    const targetKey = (typeof archiveKey === 'string' && archiveKey) ? archiveKey : this.state?.archiveKey;
+    if (typeof targetKey !== 'string' || !ARCHIVE_ID_RE.test(targetKey)) {
+      throw new Error('Invalid conversation identifier.');
+    }
+    const record = this.readConversationRecord(targetKey);
+    const span = resolveTurnSpan(record.messages, messageId);
+    const u = span.userMessage;
+    const rawPrompt = typeof u.rawPrompt === 'string' ? u.rawPrompt : (u.privateQq ? '' : (u.text || ''));
+    return {
+      archiveKey: targetKey,
+      messageId,
+      targetUserMessageId: u.id,
+      promptText: u.privateQq ? '' : (u.text || ''),
+      rawPromptText: rawPrompt,
+      privateQq: Boolean(u.privateQq),
+      quotes: Array.isArray(u.quotes) ? structuredClone(u.quotes) : [],
+      references: Array.isArray(u.references) ? structuredClone(u.references) : [],
+      attachments: Array.isArray(u.attachments) ? structuredClone(u.attachments) : [],
+      recalledTurnsCount: span.recalledTurnsCount,
+      trailingTurnsCount: span.trailingTurnsCount,
+      recalledMessageCount: span.recalledMessageCount,
+      toolCount: span.toolCount,
+      hasTools: span.hasTools,
+      isFirstTurn: span.isFirstTurn,
+      isLatestTurn: span.isLatestTurn,
+      busyRunning: Boolean(this.getRunForArchiveKey(targetKey)),
+      memoryMode: record.memoryMode,
+      sessionId: record.sessionId || null,
+    };
+  }
+
+  async resolveLegacySessionRollback(targetState, span, { preserveMetadata = false } = {}) {
+    if (span.isFirstTurn) {
+      targetState.sessionId = null;
+      if (!preserveMetadata) {
+        delete targetState.previousSessionId;
+        targetState.sessionMemoryIds = [];
+        targetState.sessionHasLocalTools = false;
+        targetState.sessionComputerUseScope = '';
+        targetState.videoTask = false;
+        targetState.memoryNotice = '';
+        targetState.metrics = null;
+      }
+      return;
+    }
+    if (!preserveMetadata) {
+      targetState.memoryNotice = '';
+      targetState.metrics = null;
+    }
+    if (!targetState.sessionId) return;
+
+    const messages = targetState.messages;
+    let boundaryFloor = 0;
+    for (let i = span.turnStartIdx - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === 'user' && messages[i]?.recallBoundary) {
+        boundaryFloor = i;
+        break;
+      }
+    }
+    const dshTurnsBefore = countLegacyDshTurns(messages, boundaryFloor, span.turnStartIdx);
+    const dshTurnsFromTarget = countLegacyDshTurns(messages, span.turnStartIdx, messages.length);
+    if (dshTurnsBefore === 0 && boundaryFloor === 0) {
+      targetState.sessionId = null;
+      if (!preserveMetadata) {
+        delete targetState.previousSessionId;
+        targetState.sessionMemoryIds = [];
+        targetState.sessionHasLocalTools = false;
+        targetState.sessionComputerUseScope = '';
+        targetState.videoTask = false;
+      }
+      return;
+    }
+
+    const snap = await readDshSessionSnapshot({
+      harnessDirectory: this.configuration.harnessDirectory,
+      sessionId: targetState.sessionId,
+    });
+    if (!snap) {
+      if (dshTurnsBefore === 0 && !preserveMetadata) {
+        targetState.sessionId = targetState.previousSessionId || null;
+        delete targetState.previousSessionId;
+      }
+      return;
+    }
+
+    const turns = snap.turns || [];
+    if (turns.length === 0) {
+      targetState.sessionId = null;
+      if (!preserveMetadata) delete targetState.previousSessionId;
+      return;
+    }
+    let keptTurns = 0;
+    if (turns.length === dshTurnsBefore + dshTurnsFromTarget) {
+      keptTurns = dshTurnsBefore;
+    } else if (turns.length > dshTurnsFromTarget) {
+      keptTurns = turns.length - dshTurnsFromTarget;
+    } else {
+      keptTurns = 0;
+    }
+
+    if (keptTurns <= 0) {
+      targetState.sessionId = targetState.previousSessionId && isValidSessionId(targetState.previousSessionId)
+        ? targetState.previousSessionId
+        : null;
+      if (!preserveMetadata) delete targetState.previousSessionId;
+      return;
+    }
+
+    const targetTurn = turns[keptTurns - 1];
+    const rewound = await rewindDshSession({
+      harnessDirectory: this.configuration.harnessDirectory,
+      sessionId: targetState.sessionId,
+      atSeq: targetTurn.endBoundarySeq,
+    });
+    targetState.sessionId = rewound.sessionId;
+  }
+
+  async recallConversation({ archiveKey, messageId, restoreDraft = true } = {}) {
+    const targetKey = (typeof archiveKey === 'string' && archiveKey) ? archiveKey : this.state?.archiveKey;
+    if (typeof targetKey !== 'string' || !ARCHIVE_ID_RE.test(targetKey)) {
+      throw new Error('Invalid conversation identifier.');
+    }
+    if (this._recallingConversations.has(targetKey)) {
+      throw new Error('正在撤回该对话，请稍候。');
+    }
+    if (this._preparingSend.has(targetKey)) {
+      throw new Error('当前对话正在发送消息，请稍候再撤回。');
+    }
+
+    this._recallingConversations.add(targetKey);
+    try {
+      const running = this.getRunForArchiveKey(targetKey);
+      if (running) {
+        await this.cancel(targetKey);
+      }
+
+      const targetState = this.readConversationRecord(targetKey);
+      const span = resolveTurnSpan(targetState.messages, messageId);
+      const u = span.userMessage;
+      const cp = u.checkpoint && typeof u.checkpoint === 'object' ? u.checkpoint : null;
+
+      if (cp) {
+        this.applyCheckpointMetadata(targetState, cp);
+        if (cp.localOnly) {
+          // Local-only turns (memory remember, private QQ) never modified targetState.sessionId.
+        } else if (!cp.sessionId) {
+          targetState.sessionId = null;
+        } else if (cp.freshSession) {
+          targetState.sessionId = cp.sessionId;
+        } else if (Number.isSafeInteger(cp.sessionSeq) && cp.sessionSeq >= 0) {
+          const snap = await readDshSessionSnapshot({
+            harnessDirectory: this.configuration.harnessDirectory,
+            sessionId: cp.sessionId,
+          });
+          if (snap && snap.lastSeq !== null && snap.lastSeq > cp.sessionSeq) {
+            const rewound = await rewindDshSession({
+              harnessDirectory: this.configuration.harnessDirectory,
+              sessionId: cp.sessionId,
+              atSeq: cp.sessionSeq,
+            });
+            targetState.sessionId = rewound.sessionId;
+          } else {
+            targetState.sessionId = cp.sessionId;
+          }
+        } else {
+          targetState.sessionId = cp.sessionId;
+          await this.resolveLegacySessionRollback(targetState, span, { preserveMetadata: true });
+        }
+      } else {
+        await this.resolveLegacySessionRollback(targetState, span);
+      }
+
+      const removedUserIds = span.removedMessages
+        .filter((msg) => msg?.role === 'user' && typeof msg.id === 'string' && msg.id)
+        .map((msg) => msg.id);
+      if (removedUserIds.length > 0) {
+        try {
+          this.memories.removePendingByMessageIds(targetKey, removedUserIds);
+        } catch { /* ignore non-fatal cleanup errors */ }
+      }
+
+      targetState.messages = targetState.messages.slice(0, span.turnStartIdx);
+      targetState.busy = false;
+      targetState.phase = 'idle';
+      targetState.detail = '已撤回对话';
+      targetState.preview = '';
+      targetState.thinking = '';
+      targetState.thinkingMs = 0;
+      targetState.thinkingStartedAt = null;
+      targetState.pendingQuestion = null;
+
+      if (targetState === this.state) {
+        this.writeConversationFile(this.historyPath, this.buildPersistPayload(targetState));
+      }
+      const archivePath = path.join(this.configuration.dataDirectory, `${targetKey}.json`);
+      if (targetState.messages.length > 0 || targetState.sessionId) {
+        this.writeConversationFile(archivePath, this.buildPersistPayload(targetState));
+      } else {
+        try {
+          fs.unlinkSync(archivePath);
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+      }
+      this.archiveSummaries.delete(targetKey);
+
+      const snapshot = this.snapshot();
+      this.emit('state', { ...snapshot, recalledArchiveKey: targetKey });
+
+      const draftPrompt = restoreDraft
+        ? (typeof u.rawPrompt === 'string' ? u.rawPrompt : (u.privateQq ? '' : (u.text || '')))
+        : '';
+      return {
+        snapshot,
+        recalled: {
+          archiveKey: targetKey,
+          messageId: u.id,
+          promptText: draftPrompt,
+          quotes: restoreDraft && Array.isArray(u.quotes) ? structuredClone(u.quotes) : [],
+          references: restoreDraft && Array.isArray(u.references) ? structuredClone(u.references) : [],
+          attachments: Array.isArray(u.attachments) ? structuredClone(u.attachments) : [],
+          recalledTurnsCount: span.recalledTurnsCount,
+          toolCount: span.toolCount,
+          restoreDraft: Boolean(restoreDraft),
+        },
+      };
+    } finally {
+      this._recallingConversations.delete(targetKey);
+    }
   }
 
   scanOrphanWorkspaces() {
@@ -1089,9 +1399,15 @@ class DshRunner extends EventEmitter {
   }
 
   async send(input) {
-    if (this.getRunForArchiveKey(this.state?.archiveKey)) {
+    const initialArchiveKey = this.state?.archiveKey;
+    if (this._recallingConversations.has(initialArchiveKey)) {
+      throw new Error('当前对话正在执行撤回，请稍候完成。');
+    }
+    if (this._preparingSend.has(initialArchiveKey) || this.getRunForArchiveKey(initialArchiveKey)) {
       throw new Error('A task is already running in this conversation. Wait for completion, stop it, or switch/create another conversation.');
     }
+    this._preparingSend.add(initialArchiveKey);
+    try {
     const rawPrompt = typeof input === 'string' ? input : input?.prompt;
     const rawAttachments = typeof input === 'object' && input !== null ? input.attachments : [];
     const rawReferences = typeof input === 'object' && input !== null ? input.references : [];
@@ -1121,7 +1437,8 @@ class DshRunner extends EventEmitter {
     const qqQuery = privateRequest && input?.source === 'desktop'
       ? this.planQqSearch?.(privateRequest) ?? { notice: '当前未接入 QQ 聊天记录，本次未读取群消息。' } : null;
     if (qqQuery?.notice) {
-      const request = this.addMessageToState(this.state, 'user', promptText);
+      const localCp = this.captureLocalCheckpoint(this.state);
+      const request = this.addMessageToState(this.state, 'user', promptText, { checkpoint: localCp });
       request.memoryMode = 'off';
       request.privateQq = true;
       const notice = this.addMessageToState(this.state, 'assistant', qqQuery.notice);
@@ -1159,8 +1476,9 @@ class DshRunner extends EventEmitter {
     }
     if (remember) {
       const messageId = randomUUID();
+      const localCp = this.captureLocalCheckpoint(runState);
       this.memories.save(memoryMode, { content: remember[1], archiveKey: runState.archiveKey, messageId, pinned: true });
-      this.addMessageToState(runState, 'user', promptText).id = messageId;
+      this.addMessageToState(runState, 'user', promptText, { checkpoint: localCp }).id = messageId;
       this.addMessageToState(runState, 'assistant', '已存为常用记忆，可在「管理」中编辑或删除。');
       runState.memoryNotice = '已保存常用记忆';
       this.save();
@@ -1172,8 +1490,13 @@ class DshRunner extends EventEmitter {
     const records = localToolsEnabled ? this.memories.list(memoryMode).filter(record => record.archiveKey !== 'local-hardware-profile') : [];
     const previousIds = runState.sessionMemoryIds || [];
     const staleContext = previousIds.some(memoryId => !records.some(record => record.memoryId === memoryId && !record.pending));
+    const slipwingOnly = !qqQuery && !videoOnly && requestsSlipwing(promptText);
     // A resumed DSH session includes tool results even if no memory was injected.
-    const privacyBoundary = !localToolsEnabled && runState.sessionHasLocalTools;
+    const desktopScope = supportsComputerUse && input?.source === 'desktop' && !videoOnly && !qqQuery
+      && !this.configuration.entryPoint && this.questionBridge?.token && typeof this.approveComputerUse === 'function'
+      ? computerUseScope(active, slipwingOnly) : '';
+    const privacyBoundary = (!localToolsEnabled && runState.sessionHasLocalTools)
+      || ((slipwingOnly || runState.sessionComputerUseScope) && runState.sessionComputerUseScope !== desktopScope);
     const freshSession = videoPlan.freshSession || independent || staleContext || Boolean(privacyBoundary);
     const restarting = freshSession || !runState.sessionId;
     const matches = rankMemories(records, promptText, { limit: 1 })
@@ -1183,6 +1506,35 @@ class DshRunner extends EventEmitter {
     const retainedIds = restarting && !recovery.length ? [] : previousIds;
     const sessionMemoryIds = [...new Set([...retainedIds, ...matches.map(record => record.memoryId)])];
     const candidate = memoryMode === 'write' && plainMessage ? extractCandidate(promptText) : null;
+    let beforeSessionSeq = null;
+    if (!qqQuery && !freshSession && runState.sessionId && !this.configuration.entryPoint) {
+      try {
+        const snap = await readDshSessionSnapshot({
+          harnessDirectory: this.configuration.harnessDirectory,
+          sessionId: runState.sessionId,
+        });
+        if (snap && snap.lastSeq !== null) beforeSessionSeq = snap.lastSeq;
+      } catch { /* ignore */ }
+    }
+    if (this._recallingConversations.has(runState.archiveKey)) {
+      throw new Error('当前对话正在执行撤回，请稍候完成。');
+    }
+    if (this.getRunForArchiveKey(runState.archiveKey)) {
+      throw new Error('A task is already running in this conversation. Wait for completion, stop it, or switch/create another conversation.');
+    }
+    const preTurnCheckpoint = {
+      sessionId: runState.sessionId || null,
+      previousSessionId: runState.previousSessionId || null,
+      sessionSeq: beforeSessionSeq,
+      freshSession,
+      localOnly: Boolean(qqQuery),
+      sessionMemoryIds: Array.isArray(runState.sessionMemoryIds) ? [...runState.sessionMemoryIds] : [],
+      sessionHasLocalTools: Boolean(runState.sessionHasLocalTools),
+      sessionComputerUseScope: runState.sessionComputerUseScope || '',
+      videoTask: Boolean(runState.videoTask),
+      memoryNotice: runState.memoryNotice || '',
+      metrics: runState.metrics ? structuredClone(runState.metrics) : null,
+    };
     const runWorkspace = this.ensureWorkspaceDirectory(runState);
     const stagedAttachments = hasAttachments
       ? materializeAttachments(runWorkspace, rawAttachments)
@@ -1200,6 +1552,8 @@ class DshRunner extends EventEmitter {
     const runId = randomUUID().slice(0, 8);
     const run = {
       runId,
+      computerUseScope: desktopScope,
+      slipwingOnly,
       videoOnly,
       qqQuery,
       freshSession,
@@ -1283,6 +1637,8 @@ class DshRunner extends EventEmitter {
       attachments: stagedAttachments,
       references: resolvedReferences,
       quotes: normalizedQuotes,
+      ...(promptText !== displayPrompt ? { rawPrompt: promptText } : {}),
+      checkpoint: preTurnCheckpoint,
     });
     userMessage.memoryMode = memoryMode;
     if (qqQuery) userMessage.privateQq = true;
@@ -1309,6 +1665,9 @@ class DshRunner extends EventEmitter {
     // IPC send returns immediately; all execution failures are surfaced in state.
     void completion.catch((error) => this.emit('runner-error', error));
     return this.snapshot();
+    } finally {
+      this._preparingSend.delete(initialArchiveKey);
+    }
   }
 
   async execute(run, prompt) {
@@ -1328,6 +1687,13 @@ class DshRunner extends EventEmitter {
       }
     };
     try {
+      if (run.slipwingOnly) {
+        if (!run.computerUseScope) throw new Error('指定 Slipwing 的任务仅支持 Windows x64 桌面对话，本轮未执行。');
+        const preferences = readUserPatchEntries(harnessDirectory, this.toolsPatchPath);
+        if (!preferences.some(entry => entry.id === 'mcp-slipwing' && entry.disabled === false)) {
+          throw new Error('Slipwing 未开启。请在「模型与设置 → 电脑操控 → 独立工具」开启 Slipwing 后重发。本轮未执行，也未改用 CUA 或命令行。');
+        }
+      }
       const providersConfig = run.providersConfig || this.providersStore.readConfig();
       const active = entryPoint
         ? (run.active || getActiveSelection(providersConfig))
@@ -1392,8 +1758,8 @@ class DshRunner extends EventEmitter {
       if (providersPatchPath) perRunPatchPath = providersPatchPath;
       if (!entryPoint && this.prepareExtensions) {
         extensions = await this.prepareExtensions({ run, runWorkspace, prompt: run.state.messages?.at(-1)?.text || prompt });
-        if (run.cancelled) throw new Error('Cancelled before launch');
       }
+      if (run.cancelled) throw new Error('Cancelled before launch');
       const argumentsList = entryPoint ? [entryPoint] : [
         path.join(harnessDirectory, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'),
         'headless', '--patch', path.join(harnessDirectory, 'dsh-qwen4.patch.yml'),
@@ -1417,6 +1783,10 @@ class DshRunner extends EventEmitter {
       if (run.videoOnly && !entryPoint && (!extensions?.patchPath || !fs.existsSync(path.join(harnessDirectory, 'dsh-catcake.patch.yml')))) {
         throw new Error(POLICY_ERRORS.get('h3_unavailable'));
       }
+      if (run.slipwingOnly && (!extensions?.patchPath || !extensions.environment?.CATCAKE_SLIPWING_HOME
+          || !fs.existsSync(path.join(harnessDirectory, 'dsh-catcake.patch.yml')))) {
+        throw new Error(POLICY_ERRORS.get('slipwing_unavailable'));
+      }
       if (run.qqQuery) {
         run.qqQuery.assertValid();
         if (!extensions?.privateWorkspace || !extensions.patchPath || !extensions.environment?.DSH_HOME
@@ -1438,17 +1808,18 @@ class DshRunner extends EventEmitter {
         try { fs.writeSync(logDescriptor, `${JSON.stringify(event)}\n`); }
         catch (error) { console.warn(`H3 trace: ${error.message}`); }
       };
-      const mode = run.qqQuery ? 'qq' : run.videoOnly ? 'video' : 'general';
+      const mode = run.qqQuery ? 'qq' : run.videoOnly ? 'video' : run.slipwingOnly ? 'slipwing' : 'general';
       const patches = argumentsList.filter((_, index) => argumentsList[index - 1] === '--patch').map(filename => path.basename(filename));
       fs.writeSync(logDescriptor, `${JSON.stringify({ type: 'catcake_tool_policy', phase: 'launch', mode, patches, freshSession: run.freshSession })}\n`);
       run.state.logPath = logPath;
       const resolvedHostPid = this.configuration.hostPid || (process.versions.electron ? process.pid : 0);
+      const enablePreview = Boolean(run.computerUseScope && !run.slipwingOnly && this.listenerCount('cua-host'));
       const launchEnvironment = {
         ...(run.qqQuery ? privateLaunchEnvironment() : process.env),
         DSH_HOME: path.join(harnessDirectory, 'dsh-home'),
         QWEN4_LOCAL_API_KEY: 'local-only',
         STRATA_LOCAL_API_KEY: 'local-only',
-        ...(!entryPoint && !run.videoOnly && !run.qqQuery ? this.searchAuthStore?.environmentForDsh() : {}),
+        ...(!entryPoint && !run.videoOnly && !run.qqQuery && !run.slipwingOnly ? this.searchAuthStore?.environmentForDsh() : {}),
         ...secretEnv,
         ...extensions?.environment,
         DSH_PROJECT_ROOT: harnessDirectory,
@@ -1459,6 +1830,9 @@ class DshRunner extends EventEmitter {
         DSH_CONTEXT_WINDOW: String(run.contextWindow),
         CATCAKE_DESKTOP_STREAM: active?.isLocalManaged && !run.qqQuery ? '1' : '0',
         CATCAKE_TOOL_POLICY: mode,
+        CATCAKE_DESKTOP_CUA: run.computerUseScope ? '1' : '0',
+        CATCAKE_DSH_ANIMATOR: run.computerUseScope && hasBundledAnimator(harnessDirectory) ? '1' : '0',
+        CATCAKE_DSH_CAST: enablePreview ? '1' : '0',
         ...(resolvedHostPid > 0 ? { CATCAKE_HOST_PID: String(resolvedHostPid) } : {}),
         ...(!run.qqQuery && this.questionBridge?.url ? {
           CATCAKE_QUESTION_BRIDGE_URL: this.questionBridge.url,
@@ -1472,8 +1846,10 @@ class DshRunner extends EventEmitter {
       delete environment.DSH_THINKING_BUDGET_TOKENS;
       run.child = spawnOwnedProcess(nodeExecutable, argumentsList, {
         cwd: run.qqQuery ? extensions.privateWorkspace : runWorkspace,
-        env: environment, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+        env: environment, windowsHide: true,
+        stdio: enablePreview ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'],
       });
+      if (enablePreview) this.emit('cua-host', run);
       let stderrText = '';
       run.child.stderr.on('data', (chunk) => { stderrText = (stderrText + chunk.toString()).slice(-12000); });
       const exited = new Promise((resolve) => {
@@ -1805,6 +2181,25 @@ class DshRunner extends EventEmitter {
           continue;
         }
         if (run.qqQuery && ['session', 'thinking', 'catcake_assistant_live', 'text'].includes(event?.type)) continue;
+        if (event?.type === 'catcake_cua_activity') {
+          if (!run.computerUseScope || run.cancelled || !event.sessionId || event.sessionId !== run.state.sessionId) continue;
+          // DSH reports the session, not a call ID. Never attribute parallel actions to a guessed call.
+          const activeCalls = run.toolQueue.filter(({ entry }) => entry.tool === 'cua_run_code' && entry.status === 'running');
+          if (!activeCalls.length) continue;
+          // A previously attributed read can finish after a parallel tool starts.
+          const owner = event.elapsedMs !== undefined
+            ? activeCalls.find(record => record.computerUseActions?.some(action => action.readId === event.readId))
+            : activeCalls.length === 1 ? activeCalls[0] : null;
+          const action = owner ? updateComputerUseActivity(owner, event)
+            : event.elapsedMs === undefined ? describeComputerUseActivity(event) : '';
+          if (!action) continue;
+          if (owner) {
+            const { entry } = owner;
+            entry.text = formatToolStepText({ label: entry.toolLabel, target: entry.toolTarget, status: 'running' });
+          }
+          this.publishRun(run, 'tool', `电脑操作 (CUA)：${action}`);
+          continue;
+        }
         if (event?.type === 'catcake_assistant_live') {
           // Live deltas are provisional; only the official DSH events belong in the run log.
           if (!run.isLocalManaged || run.cancelled || run.finalEvent || typeof event.attempt !== 'string') continue;
@@ -1835,6 +2230,8 @@ class DshRunner extends EventEmitter {
           if (run.freshSession && run.state.sessionId && run.state.sessionId !== event.sessionId) {
             run.state.previousSessionId = run.state.sessionId;
           }
+          if (run.state.sessionId !== event.sessionId) run.state.sessionComputerUseScope = '';
+          if (run.slipwingOnly) run.state.sessionComputerUseScope = run.computerUseScope;
           run.state.sessionId = event.sessionId;
           run.state.sessionMemoryIds = run.sessionMemoryIds;
           run.state.sessionHasLocalTools = Boolean(run.recall);
@@ -1868,6 +2265,9 @@ class DshRunner extends EventEmitter {
             continue;
           }
           const toolName = String(event.tool || 'tool');
+          if (toolName === 'cua_run_code' || toolName.startsWith('mcp__slipwing__')) {
+            run.state.sessionComputerUseScope = run.computerUseScope;
+          }
           const callId = typeof event.callId === 'string' ? event.callId : '';
           if (toolName === 'mcp__h3__render_video') {
             run.videoCallId = callId;
@@ -1875,6 +2275,7 @@ class DshRunner extends EventEmitter {
           }
           const toolSummary = run.qqQuery ? { label: '查询 QQ 授权快照', target: '', known: true }
             : formatToolCallSummary(toolName, event.input);
+          let searchCue;
           if (!callId || !run.toolMap.has(callId)) {
             const readableText = formatToolStepText({
               tool: toolName,
@@ -1893,6 +2294,7 @@ class DshRunner extends EventEmitter {
             if (run.qqQuery) entry.privateQq = true;
             if (callId) run.toolMap.set(callId, rec);
             run.toolQueue.push(rec);
+            if (callId && toolName === 'web_search') searchCue = 'dsh.search';
             this.persistState(run.state);
           }
           const activeTools = run.toolQueue.filter(({ entry }) => entry.status === 'running');
@@ -1904,8 +2306,10 @@ class DshRunner extends EventEmitter {
                 ? (entry.toolTarget ? `${entry.toolLabel}：${entry.toolTarget}` : entry.toolLabel)
                 : entry.tool
             )).join(' · '),
+            searchCue,
           );
         } else if (event.type === 'tool_result') {
+          let searchCue;
           const callId = typeof event.callId === 'string' ? event.callId : '';
           const resultStatus = String(event.status || 'completed');
           let matched = callId ? run.toolMap.get(callId) : null;
@@ -1913,9 +2317,17 @@ class DshRunner extends EventEmitter {
             matched = run.toolQueue.find((item) => item.entry.status === 'running') || null;
           }
           if (matched) {
+            const liveSearch = callId && matched.entry.callId === callId && matched.entry.tool === 'web_search' &&
+              matched.entry.status === 'running';
+            if (liveSearch && resultStatus === 'error') searchCue = 'dsh.search-error';
             matched.entry.status = resultStatus;
             if (run.qqQuery?.summary) matched.entry.toolTarget = run.qqQuery.summary;
+            if (resultStatus === 'error' && matched.entry.tool === 'mcp__slipwing__workflow_run'
+                && typeof event.result === 'string' && /\bTREE_TOO_LARGE\b/.test(event.result)) {
+              matched.entry.toolTarget = '控件树超出读取上限（TREE_TOO_LARGE）';
+            }
             delete matched.entry.videoProgress;
+            delete matched.entry.controlReadStartedAt;
             if (matched.entry.tool === 'mcp__h3__render_video') run.traceVideo('tool_result', { status: resultStatus });
             matched.entry.durationMs = Math.max(0, now - matched.startedAt);
             matched.entry.text = formatToolStepText({
@@ -1925,9 +2337,12 @@ class DshRunner extends EventEmitter {
               questionSummary: matched.questionSummary || '',
               status: resultStatus,
             });
+            const failure = describeWebFailure(matched.entry.tool, event);
+            if (failure) matched.entry.text += `（${failure}）`;
             if (matched.entry.tool === 'web_search' && resultStatus === 'completed' && callId === matched.entry.callId) {
               const summary = readSearchSummary(event.result);
               if (summary) {
+                if (liveSearch) searchCue = searchReaction(summary);
                 matched.entry.searchSummary = summary;
                 matched.entry.text += `（${formatSearchSummary(summary)}）`;
               }
@@ -1950,11 +2365,12 @@ class DshRunner extends EventEmitter {
                   ? (entry.toolTarget ? `${entry.toolLabel}：${entry.toolTarget}` : entry.toolLabel)
                   : entry.tool
               )).join(' · '),
+              searchCue,
             );
           } else {
             run.inferenceStartAt = now;
             run.state.thinkingStartedAt = now;
-            this.publishRun(run, 'thinking', 'Reading tool result');
+            this.publishRun(run, 'thinking', 'Reading tool result', searchCue);
           }
         } else if (event.type === 'status' && event.phase === 'step_start') {
           run.liveAnswer = '';
@@ -2090,6 +2506,7 @@ class DshRunner extends EventEmitter {
       this.publishRun(run, run.cancelled ? 'cancelled' : 'error', run.cancelled ? 'Task stopped' : 'Task failed');
     } finally {
       stopTelemetryPolling();
+      for (const { entry } of run.toolQueue) delete entry.controlReadStartedAt;
       run.qqQuery?.signal.removeEventListener('abort', revokeQuery);
       extensions?.close();
       if (logDescriptor !== undefined) fs.closeSync(logDescriptor);
@@ -2154,6 +2571,13 @@ class DshRunner extends EventEmitter {
       const err = new Error('No active conversation run matches this question request.');
       err.statusCode = 409;
       return Promise.reject(err);
+    }
+
+    if (questions.some(question => question?.intent?.kind === 'approval' || question?.id?.startsWith?.('cua-'))) {
+      return answerComputerUseApproval({
+        payload, run, signal, approve: this.approveComputerUse,
+        isCurrent: () => this.state.archiveKey === run.archiveKey && this.activeRuns.get(run.archiveKey) === run,
+      });
     }
 
     return new Promise((resolve, reject) => {

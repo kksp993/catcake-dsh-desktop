@@ -5,6 +5,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { DshAuthEvidenceStore } = require('./dsh-auth-evidence.cjs');
+const { hasBundledAnimator, hasBundledPreview, supportsComputerUse } = require('./dsh-computer-use.cjs');
 const { SOURCE_PROBES } = require('./dsh-source-verification.cjs');
 const { resolveProxyEnvironment, augmentToolPath } = require('./dsh-proxy-env.cjs');
 
@@ -23,6 +24,10 @@ const WORKSPACE_TOOL_META = {
     title: '并发关键词搜索 (web_search)',
     description: '支持在单次调用中并发执行多条独立关键词搜索并自动去重来源。',
   },
+  'public-web-policy': {
+    title: '公网读取保护',
+    description: '检查网页读取地址，避免重复请求超时页面或在安全验证页等待正文。',
+  },
   'mcp-documents': {
     title: '本地文档解析 MCP (documents)',
     description: '提供 PDF、Word、Excel、PowerPoint 等办公文档读取与表格分析工具。',
@@ -37,7 +42,11 @@ const WORKSPACE_TOOL_META = {
   },
   'mcp-browser': {
     title: '隔离浏览器 MCP (browser)',
-    description: '基于无头 Edge 会话访问网页、截图与交互，用于绕过接口限制。',
+    description: '在独立的后台 Edge 会话中访问网页、截图与交互，不使用个人浏览器登录态。',
+  },
+  'mcp-slipwing': {
+    title: 'Slipwing · 后台操作 MCP',
+    description: '独立的 Windows 桌面工具。每次运行本机 JavaScript 都需单独确认，不沿用 DSH 应用授权。',
   },
   'llm-pi-ai': {
     title: '本地 Qwen4 模型后端',
@@ -49,7 +58,17 @@ const WORKSPACE_TOOL_META = {
   },
 };
 
+const PREVIEW_PLUGIN_IDS = new Set(['desktop-shared-texture', 'frame-forwarding', 'app-cast']);
+const PREVIEW_DESCRIPTION = '随 Windows 电脑操作提供已获授权窗口的 GPU 预览，不会自动向模型发送视频。';
+
 const KNOWN_TITLES = {
+  'computer-use': { title: 'DSH 电脑操作服务', description: '管理电脑操作提供方。请通过「电脑操作 (CUA)」开关控制是否启用。' },
+  'catcake-cua': { title: '电脑操控 · 操作反馈', description: '随 Windows 电脑操作提供方生效，补查 Windows 系统输入授权，并显示 DSH 报告的操作类型。' },
+  'cua-animations': { title: '电脑操作 · 内置动画', description: '内置动画可用时随 Windows 电脑操作自动启用，无需另装 DSH，不能单独开关。' },
+  'desktop-shared-texture': { title: '电脑操作 · GPU 纹理共享', description: PREVIEW_DESCRIPTION },
+  'frame-forwarding': { title: '电脑操作 · 预览帧转发', description: PREVIEW_DESCRIPTION },
+  'app-cast': { title: '电脑操作 · 应用窗口预览', description: PREVIEW_DESCRIPTION },
+  'cua-windows': { title: '电脑操作 (CUA) · Windows', description: '桌面普通对话可查找应用，经你确认后查看、截图和操作应用。系统键鼠另行确认。结果可能发给当前模型。开关从下一轮生效，停止当前操作请在聊天中点停止。' },
   web: { title: '内置网页抓包与搜索服务', description: '提供基础 HTTP 网页抓取（web_fetch）与搜索底层驱动。' },
   'tool-web': { title: '网页抓取工具 (web_fetch)', description: '抓取公网网页正文并控制请求超时与最大返回字符数。' },
   'tool-fs': { title: '文件读写工具 (fs)', description: '在沙箱允许范围内读取、创建和修改工作区文件。' },
@@ -78,9 +97,13 @@ const KNOWN_TITLES = {
 };
 
 const SYSTEM_CATEGORIES = new Set([
+  'computer-use', 'catcake-cua', 'cua-animations', ...PREVIEW_PLUGIN_IDS,
   'llm', 'deepseek-llm-api-extensions', 'session', 'session-log-deepseek',
   'typert', 'typert-loader', 'typert-gateway', 'remote-access', 'session-title',
   'user-questions', 'agent', 'plugin-package-inventory-deepseek', 'agent-default-model',
+  'session-data-persisted', 'agent-preset-registry', 'working-directory-context',
+  'tools', 'tool-registry-native', 'tool-registry-ptc', 'catcake-tool-policy', 'catcake-assistant-stream',
+  'deepseek-auth', 'cli-account',
   'jobs', 'llm-retry', 'config-editor', 'settings', 'authorization', 'deepseek-account',
   'credentials', 'session-persistence-jsonl', 'attachment-local', 'session-query-sqlite',
   'working-directory', 'session-projection', 'storage', 'storage-json', 'storage-domain',
@@ -97,10 +120,13 @@ const SYSTEM_CATEGORIES = new Set([
 
 const CONFIG_PROTECTED = new Set([
   ...[...SYSTEM_CATEGORIES].filter((id) => id !== 'system-prompt'),
+  'public-web-policy',
+  'cua-windows',
+  'mcp-slipwing',
   'user-questions-bridge',
   'custom-system-prompt',
 ]);
-const TOGGLE_PROTECTED = new Set([...SYSTEM_CATEGORIES, 'system-prompt', 'user-questions-bridge', 'custom-system-prompt']);
+const TOGGLE_PROTECTED = new Set([...SYSTEM_CATEGORIES, 'system-prompt', 'user-questions-bridge', 'custom-system-prompt', 'public-web-policy']);
 
 const SUPPORTED_PROMPT_VARIABLES = ['model', 'provider'];
 const PROMPT_VARIABLE_NAME_RE = /^[a-z][a-z0-9_]*$/;
@@ -198,14 +224,18 @@ function sanitizeConfigForUi(value) {
 
 function readPackageMetadata(harnessDirectory, rawName) {
   if (typeof rawName !== 'string' || !rawName) return null;
-  let packageDir = '';
   if (rawName.startsWith('file://') || rawName.startsWith('./') || rawName.endsWith('.mjs') || rawName.endsWith('.js')) {
     return null;
   }
   const slashParts = rawName.split('/');
   const packageName = rawName.startsWith('@') ? slashParts.slice(0, 2).join('/') : slashParts[0];
-  packageDir = path.join(harnessDirectory, 'node_modules', ...packageName.split('/'));
-  if (!fs.existsSync(packageDir)) return null;
+  // npm can keep official plugins under the CLI instead of hoisting them.
+  const modules = path.join(harnessDirectory, 'node_modules');
+  const pluginRoots = packageName.startsWith('@deepseek-ai/')
+    ? [path.join(modules, '@deepseek-ai', 'dsh', 'node_modules'), modules] : [modules];
+  const packageDir = pluginRoots.map(root => path.join(root, packageName))
+    .find(directory => fs.existsSync(path.join(directory, 'package.json')));
+  if (!packageDir) return null;
 
   let pkgJson = {};
   try {
@@ -239,6 +269,9 @@ function evaluateCondition(disabledVal) {
   if (disabledVal === true) return { state: 'disabled', disabled: true, condition: '' };
   if (disabledVal && typeof disabledVal === 'object' && typeof disabledVal.__dshJsExpr === 'string') {
     const expr = disabledVal.__dshJsExpr.trim();
+    if (expr === "process.env.CATCAKE_DESKTOP_CUA !== '1'") {
+      return { state: supportsComputerUse ? 'conditional_enabled' : 'conditional_disabled', disabled: !supportsComputerUse, condition: expr };
+    }
     if (expr === "process.platform === 'win32'") {
       const isWin = process.platform === 'win32';
       return { state: isWin ? 'conditional_disabled' : 'conditional_enabled', disabled: isWin, condition: expr };
@@ -247,7 +280,8 @@ function evaluateCondition(disabledVal) {
       const notWin = process.platform !== 'win32';
       return { state: notWin ? 'conditional_disabled' : 'conditional_enabled', disabled: notWin, condition: expr };
     }
-    if (expr.includes('profileContext')) {
+    // Only getInventory can resolve the animator condition for cua-animations.
+    if (expr.includes('profileContext') || expr.includes('process.env.CATCAKE_DSH_ANIMATOR')) {
       return { state: 'conditional_disabled', disabled: true, condition: expr };
     }
     return { state: 'conditional', disabled: false, condition: expr };
@@ -256,7 +290,8 @@ function evaluateCondition(disabledVal) {
 }
 
 function classifyCategory(id) {
-  if (['parallel-web-search', 'web-search-free', 'web', 'tool-web'].includes(id)) return 'web';
+  if (id === 'cua-windows') return 'core';
+  if (['parallel-web-search', 'web-search-free', 'public-web-policy', 'web', 'tool-web'].includes(id)) return 'web';
   if (id.startsWith('mcp-')) return 'mcp';
   if (['tool-fs', 'tool-fs-search', 'tool-pwsh', 'tool-bash', 'tool-skill', 'tool-todo', 'tool-goal', 'tool-jobs', 'tool-working-directory', 'tool-ask-user', 'sandbox-policy', 'skill-filesystem', 'work-environment'].includes(id)) {
     return 'core';
@@ -368,6 +403,9 @@ function buildDiagnosticLaunch({ harnessDirectory, nodeExecutable, toolsPatchPat
   const usingElectronAsNode = path.basename(execTarget).toLowerCase().includes('electron');
   const env = augmentToolPath(resolveProxyEnvironment({
     ...process.env,
+    CATCAKE_DESKTOP_CUA: '0',
+    CATCAKE_DSH_ANIMATOR: '0',
+    CATCAKE_DSH_CAST: '0',
     DSH_HOME: path.join(harnessDirectory, 'dsh-home'),
     QWEN4_LOCAL_API_KEY: 'local-only',
     DSH_PROJECT_ROOT: harnessDirectory,
@@ -393,12 +431,15 @@ async function runDshDumpConfig(options) {
 }
 
 function buildEntryView({ harnessDirectory, item, overrideMap }) {
-  const pkgMeta = readPackageMetadata(harnessDirectory, item.name);
+  const slipwing = item.id === 'mcp-slipwing';
+  const pkgMeta = slipwing ? readPackageMetadata(path.join(harnessDirectory, 'slipwing'), 'slipwing')
+    : readPackageMetadata(harnessDirectory, item.name);
   const customMeta = WORKSPACE_TOOL_META[item.id] || KNOWN_TITLES[item.id];
   const category = classifyCategory(item.id);
   const evalState = evaluateCondition(item.disabled);
   const overrideEntry = overrideMap.get(item.id);
-  const editable = !TOGGLE_PROTECTED.has(item.id);
+  const editable = !TOGGLE_PROTECTED.has(item.id) && (item.id !== 'cua-windows' || supportsComputerUse)
+    && (!slipwing || (supportsComputerUse && Boolean(pkgMeta)));
   const title = customMeta?.title || pkgMeta?.title || shortEntryName(item.id, item.name);
   const description = customMeta?.description || pkgMeta?.description || '';
   const sanitizedConfig = sanitizeConfigForUi(item.config || {});
@@ -695,6 +736,21 @@ class DshToolsService {
       item,
       overrideMap,
     }));
+    const windowsEnabled = views.some((entry) => entry.id === 'cua-windows' && entry.enabled);
+    const animations = views.find((entry) => entry.id === 'cua-animations');
+    if (animations?.condition.includes('process.env.CATCAKE_DSH_ANIMATOR')) {
+      animations.enabled = windowsEnabled && hasBundledAnimator(this.harnessDirectory);
+      animations.state = animations.enabled ? 'conditional_enabled' : 'conditional_disabled';
+    }
+    const previewEntries = views.filter((entry) => PREVIEW_PLUGIN_IDS.has(entry.id)
+      && /\bprocess\.env\.CATCAKE_DSH_CAST\b/.test(entry.condition));
+    if (previewEntries.length > 0) {
+      const previewEnabled = windowsEnabled && hasBundledPreview(this.harnessDirectory);
+      for (const entry of previewEntries) {
+        entry.enabled = previewEnabled;
+        entry.state = previewEnabled ? 'conditional_enabled' : 'conditional_disabled';
+      }
+    }
     const baseRawEntries = await this.readBaseRawEntries({ maxSearchQueries, compactionRatio, contextWindow }).catch(() => rawEntries);
     const systemPrompt = this.buildSystemPromptStateFromEntries(baseRawEntries, rawEntries);
 
@@ -745,20 +801,50 @@ class DshToolsService {
     return entries;
   }
 
+  async updateComputerUsePreferences({ disabled, blockSystemInput }) {
+    if (!supportsComputerUse) throw new Error('电脑操控需要 Windows x64。');
+    // DSH replaces the entire config object on a patch. Start from the managed
+    // provider, never from renderer-supplied app grants or approval settings.
+    const baseProvider = (await this.readBaseRawEntries()).find(item => item.id === 'cua-windows');
+    if (!baseProvider?.config) throw new Error('缺少 Windows 电脑操作配置。');
+    // Omit default values: in particular, disabled:false would override the
+    // desktop-only condition when this same patch is used by a mobile turn.
+    this.updatePatchEntry('cua-windows', (entry) => {
+      const disableProvider = disabled ?? (entry.disabled === true);
+      const blockInput = blockSystemInput ?? (entry.config?.blockSystemInput === true);
+      if (!disableProvider && !blockInput) return null;
+      return {
+        id: 'cua-windows',
+        ...(disableProvider ? { disabled: true } : {}),
+        ...(blockInput ? { config: { ...baseProvider.config, blockSystemInput: true } } : {}),
+      };
+    });
+  }
+
   async toggleEntry({ entryId, disabled, maxSearchQueries, maxLocalConcurrency, compactionRatio, contextWindow }) {
     if (TOGGLE_PROTECTED.has(entryId)) {
       throw new Error('系统底层组件不允许在桌面端停用。');
     }
-    this.updatePatchEntry(entryId, (entry) => ({
-      ...entry,
-      disabled: Boolean(disabled),
-    }));
+    if (entryId === 'cua-windows') {
+      if (typeof disabled !== 'boolean') throw new Error('无效的电脑操控开关。');
+      await this.updateComputerUsePreferences({ disabled });
+    } else if (entryId === 'mcp-slipwing') {
+      if (typeof disabled !== 'boolean' || !supportsComputerUse) throw new Error('Slipwing 需要 Windows x64。');
+      this.updatePatchEntry(entryId, () => disabled ? null : { id: entryId, disabled: false });
+    } else {
+      this.updatePatchEntry(entryId, (entry) => ({ ...entry, disabled: Boolean(disabled) }));
+    }
     return this.getInventory({ maxSearchQueries, maxLocalConcurrency, compactionRatio, contextWindow });
   }
 
   async updateEntryConfig({ entryId, configPatch, maxSearchQueries, maxLocalConcurrency, compactionRatio, contextWindow }) {
     if (!configPatch || typeof configPatch !== 'object' || Array.isArray(configPatch)) {
       throw new Error('无效的配置补丁格式。');
+    }
+    if (entryId === 'cua-windows' && Object.keys(configPatch).length === 1
+        && Object.hasOwn(configPatch, 'blockSystemInput') && typeof configPatch.blockSystemInput === 'boolean') {
+      await this.updateComputerUsePreferences({ blockSystemInput: configPatch.blockSystemInput });
+      return this.getInventory({ maxSearchQueries, maxLocalConcurrency, compactionRatio, contextWindow });
     }
     if (CONFIG_PROTECTED.has(entryId)) {
       throw new Error('系统底层组件配置受保护。');

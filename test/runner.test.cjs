@@ -65,6 +65,29 @@ function createFixture(context, behavior) {
   return { runner: new DshRunner(configuration), configuration };
 }
 
+test('frequent progress snapshots reuse sidebar summaries but respect archive updates and removals', context => {
+  const { runner, configuration } = createFixture(context, '');
+  const archive = path.join(configuration.dataDirectory, 'conversation-saved.json');
+  const save = (text, privateQq = false) => fs.writeFileSync(archive, JSON.stringify({
+    sessionId: 'session-saved', messages: [{ role: 'user', text, privateQq }],
+  }));
+  save('original');
+  const readFile = fs.readFileSync;
+  let archiveReads = 0;
+  context.mock.method(fs, 'readFileSync', (file, ...options) => {
+    if (file === archive) archiveReads++;
+    return readFile(file, ...options);
+  });
+  runner.snapshot().conversations[0].title = 'modified by a consumer';
+  assert.equal(runner.snapshot().conversations[0].title, 'original');
+  assert.equal(archiveReads, 1);
+  save('sensitive contents', true);
+  assert.equal(runner.snapshot().conversations[0].title, 'QQ 本机查询');
+  assert.equal(archiveReads, 2);
+  fs.unlinkSync(archive);
+  assert.deepEqual(runner.snapshot().conversations, []);
+});
+
 test('ordinary QQ questions carry source boundaries without changing the displayed request or unrelated turns', async context => {
   const { runner } = createFixture(context, `
     const guided = stdinText.includes('本轮没有内置 QQ 群消息工具');
@@ -341,6 +364,38 @@ test('out-of-order search results leave pending tools visible until the last one
   const result = await runner.completion;
   assert.deepEqual(pending, ['multi_search', 'multi_search · platform_search', 'multi_search']);
   assert.deepEqual(result.messages.filter(message => message.role === 'tool').map(message => message.status), ['error', 'completed']);
+});
+
+test('only live, paired web searches emit deduplicated pet cues outside the snapshot', async (context) => {
+  const search = (callId, tool = 'web_search') => ({ type: 'tool_call', callId, tool, input: { query: 'private' } });
+  const result = (callId, result, status = 'completed') => ({ type: 'tool_result', callId, status, result });
+  const weak = 'Search results: 3\n"private": engine=ok/3/50ms (weak match)';
+  const events = [
+    search('first'), search('first'), search('file', 'read_file'), result('file', weak),
+    result('first', weak), result('first', weak),
+    search('mixed'), result('mixed', weak + '\n"another": engine=ok/2/30ms'),
+    search('empty'), result('empty', 'Search results: 0\n"query": engine=empty/0/12ms'),
+    search('failed'), result('failed', 'Search results: 0\n"query": engine=timeout/0/300ms, alt=failed/0/2ms'),
+    search('error'), result('error', 'untrusted error', 'error'),
+    search('invalid'), result('invalid', 'not a search header'),
+    search('unpaired'), result('wrong', weak), search(''), result('', weak),
+    { type: 'final', reason: { kind: 'completed' }, text: 'finished' },
+  ];
+  const { runner } = createFixture(context, `
+    for (const event of ${JSON.stringify(events)}) console.log(JSON.stringify(event));
+  `);
+  const cues = [];
+  runner.on('state', (snapshot, cue) => {
+    assert.equal(snapshot.searchCue, undefined);
+    if (cue) cues.push(cue);
+  });
+  await runner.send('search');
+  await runner.completion;
+  assert.deepEqual(cues, [
+    'dsh.search', 'dsh.uncertain', 'dsh.search', 'dsh.search', 'dsh.uncertain',
+    'dsh.search', 'dsh.search-error', 'dsh.search', 'dsh.search-error', 'dsh.search', 'dsh.search',
+  ]);
+  assert.equal(runner.snapshot().searchCue, undefined);
 });
 
 test('users can freely switch and read other conversations while a task runs in background', async (context) => {
@@ -722,6 +777,7 @@ test('DshToolsService inspects real DSH config dump and manages user patch overr
   const browserEntry = baseInv.entries.find((e) => e.id === 'mcp-browser');
   const sysEntry = baseInv.entries.find((e) => e.id === 'system-prompt');
   assert.ok(browserEntry && browserEntry.category === 'mcp' && browserEntry.editable === true);
+  assert.equal(browserEntry.version, require(path.join(harnessDirectory, 'package.json')).dependencies['@deepseek-ai/dsh']);
   assert.ok(sysEntry && sysEntry.category === 'system' && sysEntry.editable === false);
 
   await assert.rejects(() => service.toggleEntry({ entryId: 'system-prompt', disabled: true, maxSearchQueries: 8 }));
@@ -1297,8 +1353,8 @@ test('official DSH resumes and compacts a Basalt session with only the Strata en
         let requestBody = '';
         for await (const chunk of request) requestBody += chunk;
         const body = JSON.parse(requestBody);
-        const messageText = JSON.stringify(body.messages);
-        const isSummary = messageText.includes('Condense the conversation ABOVE');
+        // DSH replays the previous prefix and appends a checkpoint request as the last message.
+        const isSummary = JSON.stringify(body.messages.at(-1)).includes('CONTEXT CHECKPOINT COMPACTION');
         requests.push({ body, isSummary });
         const content = isSummary ? `The user's test code is ${testCode}.`
           : body.model === strata.models[0].apiModel ? testCode : 'ACK';
@@ -2139,15 +2195,28 @@ test('DshQuestionBridgeServer and DshRunner handle interactive ask_user_question
   assert.equal(runner.snapshot().pendingQuestion, null);
 });
 
-test('CatCake refreshes model context across local midnight without changing the system prompt', async (context) => {
-  const harness = '../runtime/qwen4-agent-harness';
-  const { Context } = await import(`${harness}/node_modules/@deepseek-ai/cordis/lib/index.js`);
-  const prompts = await import(`${harness}/node_modules/@deepseek-ai/dsh-system-prompt/lib/index.js`);
-  const customPrompt = await import(`${harness}/custom-system-prompt.mjs`);
+async function createPromptRuntime(context, promptConfig = {}) {
+  const { createRequire } = require('node:module');
+  const { pathToFileURL } = require('node:url');
+  const harness = path.resolve(__dirname, '../runtime/qwen4-agent-harness');
+  const resolveFromDsh = createRequire(path.join(harness, 'node_modules', '@deepseek-ai', 'dsh', 'package.json'));
+  const loadPlugin = name => import(pathToFileURL(resolveFromDsh.resolve(`@deepseek-ai/${name}`)));
+  const { Context } = await loadPlugin('cordis');
+  const prompts = await loadPlugin('dsh-system-prompt');
   const runtime = new Context();
-  context.after(() => runtime.root.fiber.dispose());
-  await runtime.plugin(prompts.default || prompts.SystemPrompt);
-  await runtime.plugin(customPrompt);
+  context.after(() => runtime.fiber.dispose());
+  // The official prompt service now tracks section admission through session projections.
+  await runtime.plugin((await loadPlugin('dsh-session-data-persisted')).default);
+  await runtime.plugin((await loadPlugin('dsh-session-projection')).default);
+  await runtime.plugin(prompts.default);
+  await runtime.plugin((await loadPlugin('dsh-user-questions')).default);
+  await runtime.plugin(await import('../runtime/qwen4-agent-harness/custom-system-prompt.mjs'), promptConfig);
+  await runtime.plugin(await import('../runtime/qwen4-agent-harness/user-questions-bridge.mjs'));
+  return { runtime, prompts };
+}
+
+test('CatCake refreshes model context across local midnight without changing the system prompt', async (context) => {
+  const { runtime, prompts } = await createPromptRuntime(context);
   const systemPrompt = runtime.get('systemPrompt');
   const clock = context.mock.method(Date, 'now', () => new Date(2026, 11, 12, 23, 59).getTime());
   const assembly = await systemPrompt.assemble();
@@ -2230,33 +2299,19 @@ test('DSH tools service manages system prompt customization, complete override, 
   assert.equal(completeRes.systemPrompt.mode, 'complete');
   assert.equal(svc.getSystemPromptSummarySync().label, '完整替换');
 
-  // Verify real Cordis plugins from qwen4-agent-harness with SystemPrompt + UserQuestionService + DshQuestionBridgeServer.
-  const { pathToFileURL } = require('node:url');
-  const cordisPkg = await import(pathToFileURL(path.join(harnessDir, 'node_modules', '@deepseek-ai', 'cordis', 'lib', 'index.js')).href);
-  const sysPkg = await import(pathToFileURL(path.join(harnessDir, 'node_modules', '@deepseek-ai', 'dsh-system-prompt', 'lib', 'index.js')).href);
-  const uqPkg = await import(pathToFileURL(path.join(harnessDir, 'node_modules', '@deepseek-ai', 'dsh-user-questions', 'lib', 'index.js')).href);
-  const customPlugin = await import(pathToFileURL(path.join(harnessDir, 'custom-system-prompt.mjs')).href);
-  const bridgePlugin = await import(pathToFileURL(path.join(harnessDir, 'user-questions-bridge.mjs')).href);
   const { DshQuestionBridgeServer } = require('../catcake/desktop/dsh-question-bridge.cjs');
-
-  const ctx = new cordisPkg.Context();
-  await ctx.plugin(sysPkg.default || sysPkg.SystemPrompt);
-  await ctx.plugin(uqPkg.default || uqPkg.UserQuestionService);
-  await ctx.plugin(customPlugin, {
+  const { runtime, prompts } = await createPromptRuntime(context, {
     completeEnabled: true,
     completeText: 'Standalone {{model}} prompt',
     interpolate: true,
   });
-  await ctx.plugin(bridgePlugin);
-  context.after(() => ctx.root.fiber.dispose());
-
-  const sp = ctx.get('systemPrompt');
-  sp.variable('model', () => 'qwen4-test');
-  const assembly = await sp.assemble();
-  const rendered = sysPkg.renderPrompt(assembly);
+  const systemPrompt = runtime.get('systemPrompt');
+  systemPrompt.variable('model', () => 'qwen4-test');
+  const assembly = await systemPrompt.assemble();
+  const rendered = prompts.renderPrompt(assembly);
   assert.equal(assembly.sections.length, 1);
   assert.equal(rendered, 'Standalone qwen4-test prompt');
-  assert.match(sysPkg.renderContextSnapshot(assembly), /本机当前日期和时间/);
+  assert.match(prompts.renderContextSnapshot(assembly), /本机当前日期和时间/);
 
   const bridgeSrv = new DshQuestionBridgeServer({
     onQuestionRequest: async (payload) => ({
@@ -2270,7 +2325,7 @@ test('DSH tools service manages system prompt customization, complete override, 
   process.env.CATCAKE_QUESTION_BRIDGE_URL = info.url;
   process.env.CATCAKE_QUESTION_BRIDGE_TOKEN = info.token;
   try {
-    const asked = await ctx.get('userQuestions').ask({
+    const asked = await runtime.get('userQuestions').ask({
       questions: [{ id: 'confirm1', question: 'Continue?' }],
     });
     assert.deepEqual(asked, { answers: [{ id: 'confirm1', selected: ['Yes'] }] });

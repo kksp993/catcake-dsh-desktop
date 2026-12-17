@@ -33,13 +33,20 @@ function launchElectron(executable, argumentsList, environment) {
     let forcedExit = false;
     child.stdout.on('data', (chunk) => {
       output = (output + chunk).slice(-12000);
+      if (chunk.toString().startsWith('DESKTOP_CHECK ')) process.stdout.write(chunk);
       if (argumentsList.includes('--force-model-exit') && !forcedExit && output.includes('READY_FOR_FORCED_EXIT')) {
         // Kill the Electron main process only: its normal before-quit callback cannot run.
         forcedExit = child.kill('SIGKILL');
       }
     });
     child.stderr.on('data', (chunk) => { output = (output + chunk).slice(-12000); });
-    const timeout = setTimeout(() => { child.kill(); }, argumentsList.includes('--manage-model') ? 660000 : 120000);
+    // Full UI now runs all settings, workspace and conversation checks in one process.
+    const timeoutMs = argumentsList.includes('--manage-model') ? 660000 :
+      argumentsList.includes('--motion-only') ? 180000 : argumentsList.length ? 120000 : 240000;
+    const timeout = setTimeout(() => {
+      output += `\nDesktop acceptance exceeded ${timeoutMs} ms`;
+      child.kill();
+    }, timeoutMs);
     child.once('error', (error) => { clearTimeout(timeout); reject(error); });
     child.once('close', (code) => {
       clearTimeout(timeout);
@@ -72,7 +79,8 @@ async function runController() {
   console.log(`SINGLE_INSTANCE_TEST_PROFILE ${profileDirectory}`);
   const argumentsList = withModel ? ['--manage-model'] : [];
   if (forceModelExit) argumentsList.push('--force-model-exit');
-  if (process.argv.includes('--smoke')) argumentsList.push('--smoke');
+  if (process.argv.includes('--smoke')) argumentsList.push('--smoke', '--chat');
+  if (process.argv.includes('--motion-only')) argumentsList.push('--motion-only');
   if (!withModel && process.argv.includes('--workspace-only')) argumentsList.push('--workspace-only');
   await launchElectron(requireDesktop('electron'), argumentsList, environment);
   const result = JSON.parse(fs.readFileSync(path.join(profileDirectory, 'result.json'), 'utf8'));
@@ -140,6 +148,79 @@ async function verifyManagedModel(chat) {
   assert.match(followup.messages.at(-1).text, /ORBIT-69143/);
   console.log('MODEL_RESUMED_SAME_SESSION');
   return { standbyVramMiB, loadedVramMiB, unloadedVramMiB, idleWaitMs, firstTurnMs, followupMs: Date.now() - followupStartedAt };
+}
+
+async function verifySidebarPet(chat, pet, runner, profileDirectory) {
+  const { BrowserWindow, webContents } = require('electron');
+  const readPet = (source) => pet.webContents.executeJavaScript(source);
+  const readChat = (source) => chat.webContents.executeJavaScript(source);
+  const assertOnlySidebar = () => {
+    assert.ok(!pet.isVisible() && chat.contentView.children.includes(pet.view) && pet.view.getVisible());
+    assert.ok(!BrowserWindow.getAllWindows().some(window => window.isVisible() &&
+      /\/(edge-tab|bubble)\.html$/.test(window.webContents.getURL())));
+    assert.deepEqual(webContents.getAllWebContents().filter(contents => contents.getURL().endsWith('/index.html')), [pet.webContents]);
+  };
+  await waitFor(() => readPet(`document.documentElement.hasAttribute('data-sidebar') && window.cakeMotion?.snapshot().configured &&
+    !cakeMotion.snapshot().hidden && (!pet3d.available || pet3d.debugInfo().modelReady) && innerWidth > 100 && innerWidth < 200`), 'live sidebar pet');
+  assertOnlySidebar();
+  const bounds = await readChat(`document.getElementById('sidebarPetStage').getBoundingClientRect().toJSON()`);
+  for (const [key, value] of Object.entries(pet.view.getBounds())) assert.ok(Math.abs(value - bounds[key]) <= 1, key);
+  await readPet('window.petRuntimeAtStartup = window.cakeMotion; window.api.setPrefs({ soundEnabled: false })');
+  await waitFor(async () => {
+    // The view can be attached before Chromium has submitted its first frame.
+    let capture;
+    try {
+      capture = await pet.webContents.capturePage(undefined, { stayAwake: true, stayHidden: true });
+    } catch (error) {
+      if (!error.message.includes('VizError')) throw error;
+      pet.webContents.invalidate();
+      return false;
+    }
+    if (capture.isEmpty() || !capture.toBitmap().some((value, index) => index % 4 === 3 && value > 200)) return false;
+    fs.writeFileSync(path.join(profileDirectory, 'sidebar-pet.png'), capture.toPNG());
+    return true;
+  }, 'sidebar renderer paints the pet', 4000);
+  await readChat(`document.getElementById('sidebarPetBtn').click()`);
+  await waitFor(() => readPet(`cakeMotion.snapshot().source === 'click'`), 'sidebar button uses the pet director', 3000);
+  await waitFor(() => readChat(`!document.getElementById('sidebarPetSpeech').hidden`), 'shared pet phrase');
+  runner.emit('run-finished', { phase: 'completed' });
+  await waitFor(() => readChat(`document.getElementById('sidebarPetSpeech').textContent.includes('任务做完啦')`), 'completion stays inside chat');
+  assertOnlySidebar();
+  await readChat(`document.getElementById('memoryDialog').showModal()`);
+  await waitFor(() => !pet.view.getVisible(), 'pet never covers a modal dialog');
+  await readChat(`document.getElementById('memoryDialog').close()`);
+  await waitFor(() => pet.view.getVisible(), 'pet returns when dialog closes');
+  const desktopBounds = pet.getContentBounds();
+  await readPet(`window.api.setPrefs({ renderMode: '2d-art' })`);
+  await waitFor(() => readPet(`!pet3d.available && document.getElementById('cake').src.includes('/cakes-art/')`), 'sidebar switches to 2D');
+  await readPet(`window.api.previewAnim('act-lean')`);
+  await waitFor(() => readPet(`cakeMotion.snapshot().actionId === 'act-lean' && document.getElementById('stage').classList.contains('act-lean')`), 'sidebar uses desktop CSS preview', 3000);
+  assertOnlySidebar();
+  assert.deepEqual(pet.getContentBounds(), desktopBounds, 'sidebar framing does not resize the desktop host');
+  await readPet(`window.api.setPrefs({ renderMode: '3d' })`);
+  await readChat('window.dshChat.minimizeToTray()');
+  await waitFor(() => !chat.isVisible() && !pet.isVisible(), 'tray hides both hosts');
+  require('../catcake/desktop/main.js').restorePetOnLaunch();
+  await waitFor(() => chat.isVisible() && pet.view.getVisible(), 'tray restores chat');
+  assertOnlySidebar();
+}
+
+async function verifyLiveHandoff(chat, pet) {
+  const readPet = (source) => pet.webContents.executeJavaScript(source);
+  await readPet('window.api.setConfig({ edgeHide: false })');
+  await waitFor(() => pet.isVisible() && readPet('!cakeMotion.snapshot().hidden'), 'undocking displays desktop pet');
+  const desktopBounds = pet.getContentBounds();
+  const playId = await readPet(`cakeMotion.dispatch({ type: 'preview', id: 'idle-stretch' }).playId`);
+  assert.ok(playId);
+  chat.show();
+  await waitFor(() => readPet(`document.documentElement.hasAttribute('data-sidebar') && innerWidth < 200`), 'pet moves into sidebar');
+  assert.equal(await readPet('cakeMotion.snapshot().playId'), playId);
+  assert.ok(!pet.isVisible() && chat.contentView.children.includes(pet.view));
+  chat.close();
+  await waitFor(() => pet.isVisible() && readPet(`!document.documentElement.hasAttribute('data-sidebar') && innerWidth > 300`), 'desktop size restored');
+  assert.equal(await readPet('cakeMotion.snapshot().playId'), playId);
+  assert.deepEqual(pet.getContentBounds(), desktopBounds);
+  await readPet('window.api.setConfig({ edgeHide: true })');
 }
 
 async function verifyTaskCompletionPeek(runner, pet, tab) {
@@ -511,7 +592,7 @@ async function verifyChatMarkdownRendering(chat, runner, profileDirectory) {
         toolTimelines: document.querySelectorAll('#messages details.tool-timeline').length,
         toolSummaryTitle: document.querySelector('#messages details.tool-timeline .tool-summary-left')?.textContent || '',
         toolRowCount: document.querySelectorAll('#messages details.tool-timeline .message.tool').length,
-        hasToolStepsText: document.getElementById('messages').textContent.includes('web_fetch (completed)'),
+        toolStepText: document.querySelector('#messages details.tool-timeline .message.tool .message-raw')?.textContent || '',
         fullSelectionMd,
         midOlMd,
         inlineCodeCopy,
@@ -534,7 +615,7 @@ async function verifyChatMarkdownRendering(chat, runner, profileDirectory) {
     assert.equal(checks.toolTimelines, 1);
     assert.match(checks.toolSummaryTitle, /1 次/, '1 tool invocation must count as 1 次 instead of 2');
     assert.equal(checks.toolRowCount, 1, 'Merged tool timeline must render 1 row per tool call');
-    assert.equal(checks.hasToolStepsText, true);
+    assert.match(checks.toolStepText, /^已完成 读取网页(?: · \d+(?:\.\d+)?m?s)?$/);
     assert.match(checks.fullSelectionMd, /^## ✅ 实测报告/m);
     assert.match(checks.fullSelectionMd, /\| \*\*搜索视频\*\* \| 正常 \| `platform_search` \|/);
     assert.match(checks.fullSelectionMd, /\[安全链接\]\(https:\/\/example\.com\/\)/);
@@ -862,7 +943,7 @@ async function verifyToolsManagerUi(chat, runner, profileDirectory) {
   })()`);
   await waitFor(() => toolsWin.webContents.executeJavaScript('!document.getElementById("panel-search-loop").hidden'), 'switches to Search & Concurrency tab');
 
-  const expectedMinutes = [3, 10, 15, 20, 30, 0];
+  const expectedMinutes = [3, 5, 10, 15, 20, 30, 0];
   for (const [settingsWindow, selectId] of [[chat, 'modelIdleUnloadMinutes'], [toolsWin, 'cfgModelIdleUnloadMinutes']]) {
     const options = await settingsWindow.webContents.executeJavaScript(`Array.from(document.getElementById('${selectId}').options, option => Number(option.value))`);
     assert.deepEqual(options, expectedMinutes);
@@ -1306,15 +1387,18 @@ async function verifyTrayVisibility(tray, chat, pet) {
   `);
   await waitFor(() => BrowserWindow.getAllWindows().every((window) => !window.isVisible()), 'chat button hides all windows');
   tray.emit('double-click');
-  await waitFor(() => chat.isVisible() && pet.isVisible(), 'tray double-click restores existing windows');
+  await waitFor(() => chat.isVisible() && !pet.isVisible() && chat.contentView.children.includes(pet.view), 'tray double-click restores only the sidebar pet');
   assert.equal(await chat.webContents.executeJavaScript("document.getElementById('prompt').value"), 'Unsent tray test draft');
 
+  chat.close();
+  await waitFor(() => pet.isVisible(), 'closing chat returns the pet to the desktop');
   await verifyEdgeHide(pet, async (tab) => {
     clickMenuItem('minimize-to-tray');
     await waitFor(() => BrowserWindow.getAllWindows().every((window) => !window.isVisible()), 'tray menu also hides the edge tab');
     clickMenuItem('restore-from-tray');
-    await waitFor(() => chat.isVisible() && tab.isVisible() && !pet.isVisible(), 'tray restore preserves edge docking');
+    await waitFor(() => !chat.isVisible() && tab.isVisible() && !pet.isVisible(), 'tray restore preserves edge docking');
   });
+  chat.show();
 }
 
 async function verifyCredentialManager(tray, chat, profileDirectory) {
@@ -1660,7 +1744,11 @@ async function verifyProgressMetricsUi(chat, runner, profileDirectory) {
   runner.configuration.entryPoint = fixturePath;
   runner.configuration.telemetryFetch = globalThis.fetch;
   runner.configuration.telemetryPollMs = 30;
+  const backgroundThrottling = chat.webContents.getBackgroundThrottling();
   try {
+    // Keep real rAF ticks during the fixture's short decode gate even if the
+    // test window is occluded. The pet view has its own visibility checks.
+    chat.webContents.setBackgroundThrottling(false);
     telemetryStage = 'loading';
     await chat.webContents.executeJavaScript('document.getElementById("prompt").value = "测试 Step 6 TPS 与上下文进度显示"; document.getElementById("composer").requestSubmit();');
     await waitFor(() => fs.existsSync(step6StartFlag), 'Step 6 reaches active inference gate');
@@ -1765,6 +1853,7 @@ async function verifyProgressMetricsUi(chat, runner, profileDirectory) {
       fs.writeFileSync(path.join(process.env.CATCAKE_TOOLS_SCREENSHOT_DIR, 'chat-progress-metrics-done.png'), doneShot.toPNG());
     }
   } finally {
+    chat.webContents.setBackgroundThrottling(backgroundThrottling);
     fs.writeFileSync(step6DecodeGate, 'release');
     fs.writeFileSync(releaseFlag, 'done');
     await new Promise((resolve) => telemetryServer.close(resolve));
@@ -1779,7 +1868,7 @@ async function verifyProgressMetricsUi(chat, runner, profileDirectory) {
 }
 
 async function runNativeAcceptance() {
-  const { app, BrowserWindow, ipcMain, Tray } = require('electron');
+  const { app, BaseWindow, BrowserWindow, ipcMain, Tray } = require('electron');
   const profileDirectory = process.env.CATCAKE_TEST_PROFILE;
   assert.ok(profileDirectory, 'A dedicated test profile is required');
   const runnerModule = require('../catcake/desktop/dsh-runner.cjs');
@@ -1798,7 +1887,7 @@ async function runNativeAcceptance() {
     app.once('quit', () => {
       fs.writeFileSync(path.join(profileDirectory, `${secondaryName}.json`), JSON.stringify({
         runnerCount: runners.length,
-        windowCount: BrowserWindow.getAllWindows().length,
+        windowCount: BaseWindow.getAllWindows().length,
         taskControlListeners: ipcMain.listenerCount('dsh:open-chat'),
         petCodeLoaded: Boolean(require.cache[require.resolve('../catcake/desktop/main.js')]),
       }));
@@ -1833,42 +1922,62 @@ async function runNativeAcceptance() {
     const startupDuplicate = launchDuplicate('during-startup');
     await app.whenReady();
     await startupDuplicate;
-    await waitFor(() => {
-      const urls = BrowserWindow.getAllWindows().map((window) => window.webContents.getURL());
-      return urls.some((url) => url.endsWith('/dsh-chat.html')) && urls.some((url) => url.endsWith('/index.html'));
-    }, 'one pet and one chat');
-    const chat = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('/dsh-chat.html'));
-    const pet = BrowserWindow.getAllWindows().find((window) => window.webContents.getURL().endsWith('/index.html'));
-    assert.ok(chat && pet, 'Expected the real chat and pet windows');
+    const findChat = () => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/dsh-chat.html'));
+    const findPetView = () => findChat()?.contentView.children.find(view => view.webContents?.getURL().endsWith('/index.html'));
+    await waitFor(findPetView, 'one pet view hosted by chat');
+    const chat = findChat();
+    const desktopHost = BaseWindow.getAllWindows().find(window => !(window instanceof BrowserWindow));
+    const view = findPetView();
+    const pet = {
+      id: desktopHost.id, view, webContents: view.webContents,
+      getContentBounds: () => desktopHost.getContentBounds(), isVisible: () => desktopHost.isVisible(),
+      isFocused: () => desktopHost.isFocused(), hide: () => desktopHost.hide(), showInactive: () => desktopHost.showInactive(),
+      capturePage: (...options) => view.webContents.capturePage(...options),
+    };
     assert.equal(runners.length, 1);
     const runner = runners[0];
     const initialState = runner.snapshot();
     await waitFor(() => chat.isVisible(), 'initial chat is shown');
+    if (process.argv.includes('--motion-only')) {
+      chat.close();
+      await pet.webContents.executeJavaScript('window.api.setConfig({edgeHide:false})');
+      await waitFor(() => pet.isVisible(), 'motion test window visible');
+      // Real clicks on the floating test window would replace timed action previews.
+      desktopHost.setIgnoreMouseEvents(true);
+      const motion = await require('./verify-pet-motion.cjs')(pet, profileDirectory, waitFor, runner);
+      fs.writeFileSync(path.join(profileDirectory, 'result.json'), JSON.stringify({passed:true, motion}, null, 2));
+      app.quit();
+      return;
+    }
     if (process.argv.includes('--workspace-only')) {
       await verifyWorkspaceIsolationQuoteDeleteAndCleanupUi(chat, runner, profileDirectory);
       fs.writeFileSync(path.join(profileDirectory, 'result.json'), JSON.stringify({ passed: true, checks: ['workspace'] }));
       app.quit();
       return;
     }
-    const initialTab = await verifyInitialDockAndTransparentTab(pet);
-
+    await verifySidebarPet(chat, pet, runner, profileDirectory);
     chat.close();
     assert.equal(chat.isDestroyed(), false);
     assert.equal(chat.isVisible(), false);
+    assert.ok(desktopHost.contentView.children.includes(view));
+    const initialTab = await verifyInitialDockAndTransparentTab(pet);
     await launchDuplicate('hidden');
     await waitFor(() => chat.isVisible() && chat.isFocused(), 'hidden chat restored and focused while preserving initial dock');
+    assert.ok(!pet.isVisible() && !initialTab.isVisible() && findPetView() === view);
 
     chat.minimize();
-    await waitFor(() => chat.isMinimized(), 'chat minimized');
+    await waitFor(() => chat.isMinimized() && initialTab.isVisible(), 'ordinary minimize restores desktop dock');
     await launchDuplicate('minimized');
     await waitFor(() => !chat.isMinimized() && chat.isVisible() && chat.isFocused(), 'minimized chat restored and focused');
 
     for (let duplicateIndex = 0; duplicateIndex < 3; duplicateIndex += 1) {
       await launchDuplicate(`repeat-${duplicateIndex}`);
     }
-    const primaryWindowIds = BrowserWindow.getAllWindows()
+    assert.ok(!pet.isVisible() && !initialTab.isVisible() && findPetView() === view);
+    assert.ok(await pet.webContents.executeJavaScript('window.petRuntimeAtStartup === window.cakeMotion'), 'renderer was not reloaded');
+    const primaryWindowIds = BaseWindow.getAllWindows()
       .filter((window) => {
-        const url = window.webContents.getURL();
+        const url = window.webContents?.getURL() || '';
         return !url.endsWith('/bubble.html') && !url.endsWith('/edge-tab.html');
       })
       .map((window) => window.id)
@@ -1878,27 +1987,36 @@ async function runNativeAcceptance() {
     assert.deepEqual(runner.snapshot(), initialState);
     const withModel = process.argv.includes('--manage-model');
     const fullUiChecks = !withModel && !process.argv.includes('--smoke');
-    if (!withModel) await verifyTaskCompletionPeek(runner, pet, initialTab);
+    if (!withModel) {
+      chat.close();
+      await verifyTaskCompletionPeek(runner, pet, initialTab);
+      await verifyLiveHandoff(chat, pet);
+    }
     let modelLifecycle;
     if (withModel) {
       modelLifecycle = await verifyManagedModel(chat);
     } else if (fullUiChecks) {
-      await pet.webContents.executeJavaScript('window.api.setConfig({ edgeHide: false })');
-      await waitFor(() => pet.isVisible(), 'undocking restores pet visibility for bubble and appearance tests');
-      await pet.webContents.executeJavaScript('window.api.setConfig({ edgeHide: true })');
       await verifyBubbleAndBodyDecoupling(pet);
+      chat.show();
+      await waitFor(() => findPetView() === view && !pet.isVisible(), 'undocked pet moves inside chat');
       await verifyChatAppearanceSync(chat, pet);
       await verifySearchConcurrencySetting(chat, runner);
       await verifyThinkingSliderPopover(chat, runner);
+      console.log('DESKTOP_CHECK tools');
       await verifyToolsManagerUi(chat, runner, profileDirectory);
+      console.log('DESKTOP_CHECK conversations');
       await verifyChatHistoryUi(chat, profileDirectory);
       await verifyNonBlockingRunSwitch(chat, runner, profileDirectory);
       await verifyRemoteUnlimitedParallelismUi(chat, runner, profileDirectory);
+      console.log('DESKTOP_CHECK messages');
       await verifyChatMarkdownRendering(chat, runner, profileDirectory);
       await verifyChatAttachmentsUi(chat, runner, profileDirectory);
+      console.log('DESKTOP_CHECK workspace');
       await verifyWorkspaceIsolationQuoteDeleteAndCleanupUi(chat, runner, profileDirectory);
+      console.log('DESKTOP_CHECK progress');
       await verifyProgressMetricsUi(chat, runner, profileDirectory);
       await verifyInteractiveQuestionCardUi(chat, runner, profileDirectory);
+      console.log('DESKTOP_CHECK tray');
       await verifyTrayVisibility(tray, chat, pet);
       if (process.platform === 'win32') await verifyCredentialManager(tray, chat, profileDirectory);
     }

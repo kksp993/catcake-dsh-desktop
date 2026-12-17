@@ -23,6 +23,8 @@
       cursor: grab;
     }
     #drag:active { cursor: grabbing; }
+    html[data-sidebar] :is(#hint, #resizer) { display: none !important; }
+    html[data-sidebar] :is(body, #drag, #stage) { cursor: pointer; }
 
     #stage {
       position: fixed;
@@ -54,7 +56,7 @@
       opacity: 0;
       transition: opacity .3s;
       transform-origin: 50% 100%;
-      animation: flowGlow 2.2s linear infinite, float 3.2s ease-in-out infinite;
+      animation: flowGlow 2.2s linear infinite, float 3.2s ease-in-out infinite, var(--pet-motion, none);
       pointer-events: none;
     }
     #edgeGlow.on { opacity: 1; }
@@ -68,7 +70,7 @@
       width: 210px;
       height: 210px;
       object-fit: contain;
-      animation: float 3.2s ease-in-out infinite;
+      animation: float 3.2s ease-in-out infinite, var(--pet-motion, none);
       transform-origin: 50% 100%;
       pointer-events: none;
     }
@@ -84,9 +86,11 @@
       animation: shadowFloat 3.2s ease-in-out infinite;
       pointer-events: none;
     }
+    /* Independent translation keeps the float phase continuous during a local transform. */
+    #stage.pet-hidden :is(#cake, #edgeGlow, #shadow) { animation-play-state: paused; }
     @keyframes float {
-      0%, 100% { transform: translateY(0) scale(1, 1); }
-      50% { transform: translateY(-7px) scale(1, 1); }
+      0%, 100% { translate: 0 0; }
+      50% { translate: 0 -7px; }
     }
     @keyframes shadowFloat {
       0%, 100% { transform: scale(1); opacity: .9; }
@@ -95,11 +99,67 @@
 
     /* ===== 随机动作（挂在 #stage 上，本体、轮廓光、影子同步驱动） ===== */
 
-    /* 1：果冻 Q 弹 duang */
-    #stage.act-duang #cake,
-    #stage.act-duang #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, duang .65s ease-out;
+    /* The two WebP layouts pivot at the centre to leave room in the tight crop. */
+    #stage:is([class*="act-tail-"], .act-question) :is(#cake, #edgeGlow) { transform-origin: center; }
+    /* Keep the original CSSAnimation as the clock, but never show a second tail
+       through the moving cutout or through the static silhouette of the glow. */
+    .tail-sprite { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    #stage[data-tail-layout] #cake { visibility: hidden; }
+    #stage[data-tail-layout="front"] #edgeGlow {
+      clip-path: polygon(0 0, 100% 0, 100% 100%, 37% 100%, 37% 72%, 20% 72%, 20% 60%, 0 60%);
     }
+    #stage[data-tail-layout="illustration"] #edgeGlow {
+      clip-path: polygon(0 0, 100% 0, 100% 100%, 37% 100%, 37% 75%, 24% 74%, 0 68%);
+    }
+    #stage.act-tail-tap { --pet-motion: tailTap 1490ms ease-in-out; }
+    #stage.act-tail-sweep { --pet-motion: tailSweep 1580ms ease-in-out; }
+    #stage.act-tail-secret { --pet-motion: tailSecret 2280ms ease-in-out; }
+    #stage.act-tail-radar { --pet-motion: tailRadar 2150ms ease-in-out; }
+    #stage.act-tail-scratch { --pet-motion: tailScratch 2080ms ease-in-out; }
+    #stage.act-tail-facepalm { --pet-motion: tailFacepalm 1960ms ease-in-out; }
+    #stage.act-question { --pet-motion: tailQuestion 1830ms ease-in-out; }
+    @keyframes tailTap {
+      0%, 100% { transform: none; }
+      27%, 59% { transform: rotate(8deg) scale(.92, .99); }
+      40%, 71% { transform: translateY(7px) rotate(-10deg) scale(.96, .84); }
+    }
+    @keyframes tailSweep {
+      0%, 100% { transform: none; }
+      20%, 55% { transform: translateX(-4px) rotate(-12deg) scale(.87, .81); }
+      32%, 71% { transform: translateX(5px) rotate(15deg) scale(.84, .93); }
+    }
+    @keyframes tailSecret {
+      0%, 100% { transform: none; }
+      24%, 48%, 68% { transform: rotate(9deg) scale(.93); }
+      36%, 58%, 78% { transform: translateY(-5px) rotate(5deg) scale(.95); }
+    }
+    @keyframes tailRadar {
+      0%, 100% { transform: none; }
+      25%, 65% { transform: translateX(-5px) rotate(9deg) scale(.85, .91); }
+      47%, 80% { transform: translateX(6px) rotate(-9deg) scale(.87, .95); }
+    }
+    @keyframes tailScratch {
+      0%, 100% { transform: none; }
+      26%, 41%, 57%, 73% { transform: rotate(-6deg) scale(.92); }
+      33%, 49%, 65% { transform: translateY(4px) rotate(-14deg) scale(.92, .84); }
+    }
+    @keyframes tailFacepalm {
+      0%, 100% { transform: none; }
+      26% { transform: translateY(-5px) rotate(-4deg) scale(.92, 1.01); }
+      36% { transform: translateY(10px) rotate(5deg) scale(.99, .74); }
+      48% { transform: rotate(9deg) scale(.92, .96); }
+      76% { transform: translateY(7px) rotate(11deg) scale(.92, .85); }
+    }
+    @keyframes tailQuestion {
+      0%, 100% { transform: none; }
+      12% { transform: rotate(5deg) scale(.96, .91); }
+      32% { transform: rotate(-17deg) scale(.88, .91); }
+      47%, 71% { transform: rotate(-13deg) scale(.9); }
+      90% { transform: rotate(3deg) scale(.98); }
+    }
+
+    /* 1：果冻 Q 弹 duang */
+    #stage.act-duang { --pet-motion: duang .65s ease-out; }
     @keyframes duang {
       0%   { transform: scale(1, 1); }
       25%  { transform: scale(1.22, 0.78); }
@@ -110,10 +170,7 @@
     }
 
     /* 2：扭动身子 */
-    #stage.act-wiggle #cake,
-    #stage.act-wiggle #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, wiggle .7s ease-in-out;
-    }
+    #stage.act-wiggle { --pet-motion: wiggle .7s ease-in-out; }
     @keyframes wiggle {
       0%   { transform: rotate(0deg) scale(1, 1); }
       20%  { transform: rotate(-9deg) scale(1.05, 0.95); }
@@ -124,10 +181,7 @@
     }
 
     /* 3：跳起来空中转一圈再落地（转时缩小，保证全程可见且有远近感） */
-    #stage.act-spin #cake,
-    #stage.act-spin #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, spin .95s ease-in-out;
-    }
+    #stage.act-spin { --pet-motion: spin .95s ease-in-out; }
     @keyframes spin {
       0%   { transform: translateY(0) rotate(0deg) scale(1, 1); }
       15%  { transform: translateY(3px) rotate(0deg) scale(1.15, 0.85); }   /* 蓄力下压 */
@@ -146,10 +200,7 @@
     }
 
     /* 4：开心跳一下 */
-    #stage.act-hop #cake,
-    #stage.act-hop #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, hop .6s ease-out;
-    }
+    #stage.act-hop { --pet-motion: hop .6s ease-out; }
     @keyframes hop {
       0%   { transform: translateY(0) scale(1, 1); }
       25%  { transform: translateY(4px) scale(1.15, 0.85); }
@@ -167,10 +218,7 @@
     }
 
     /* 5：疑惑歪头 */
-    #stage.act-tilt #cake,
-    #stage.act-tilt #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, tilt 1s ease-in-out;
-    }
+    #stage.act-tilt { --pet-motion: tilt 1s ease-in-out; }
     @keyframes tilt {
       0%   { transform: rotate(0deg); }
       30%  { transform: rotate(-14deg); }
@@ -180,35 +228,31 @@
 
     /* ===== 待机动作（轻柔舒缓，与点击动作分开） ===== */
 
-    /* 待机 1：伸懒腰——慢慢拉长身体再放松 */
-    #stage.idle-stretch #cake,
-    #stage.idle-stretch #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, idleStretch 2.4s ease-in-out;
+    /* 大幅度旋转和拉伸以图像中心为轴，避免立绘的头顶或尾巴甩出窗口。 */
+    #stage:is(.act-lean, .idle-sway, .idle-stretch) :is(#cake, #edgeGlow) {
+      transform-origin: center;
     }
+    /* 待机 1：伸懒腰——慢慢拉长身体再放松 */
+    #stage.idle-stretch { --pet-motion: idleStretch 2.4s ease-in-out; }
     @keyframes idleStretch {
-      0%   { transform: scale(1, 1); }
-      30%  { transform: scale(0.96, 1.09); }
-      55%  { transform: scale(0.96, 1.09); }
-      100% { transform: scale(1, 1); }
+      0%, 100% { transform: none; }
+      15% { transform: translateY(7px) scale(1.06, .87); }
+      46% { transform: translateY(1px) scale(.88, 1.25); }
+      65% { transform: translateY(1px) scale(.89, 1.23); }
+      87% { transform: translateY(3px) scale(1.03, .95); }
     }
 
     /* 待机 2：轻轻摇晃 */
-    #stage.idle-sway #cake,
-    #stage.idle-sway #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, idleSway 2.8s ease-in-out;
-    }
+    #stage.idle-sway { --pet-motion: idleSway 2.8s ease-in-out; }
     @keyframes idleSway {
-      0%   { transform: rotate(0deg); }
-      25%  { transform: rotate(2.5deg); }
-      75%  { transform: rotate(-2.5deg); }
-      100% { transform: rotate(0deg); }
+      0%, 100% { transform: none; }
+      22% { transform: translate(-5px, -4px) rotate(-14deg) scale(.95); }
+      58% { transform: translate(5px, -4px) rotate(14deg) scale(.95); }
+      86% { transform: translate(-2px, -1px) rotate(-6deg); }
     }
 
     /* 待机 3：左右看看 */
-    #stage.idle-look #cake,
-    #stage.idle-look #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, idleLook 2.6s ease-in-out;
-    }
+    #stage.idle-look { --pet-motion: idleLook 2.6s ease-in-out; }
     @keyframes idleLook {
       0%   { transform: translateX(0) rotate(0deg); }
       25%  { transform: translateX(-5px) rotate(-3deg); }
@@ -218,15 +262,43 @@
     }
 
     /* 待机 4：蜷缩打盹——缩成一团再舒展 */
-    #stage.idle-curl #cake,
-    #stage.idle-curl #edgeGlow {
-      animation: float 3.2s ease-in-out infinite, idleCurl 2.8s ease-in-out;
-    }
+    #stage.idle-curl { --pet-motion: idleCurl 2.8s ease-in-out; }
     @keyframes idleCurl {
       0%   { transform: scale(1, 1); }
       35%  { transform: scale(0.94, 0.9); }
       65%  { transform: scale(0.94, 0.9); }
       100% { transform: scale(1, 1); }
+    }
+
+    /* Keep the glow and the image on the same transform, anchored at the feet. */
+    #stage.act-nod { --pet-motion: nod .74s ease-in-out; }
+    @keyframes nod {
+      0%, 100% { transform: none; }
+      15% { transform: scaleY(1.015); }
+      45%, 52% { transform: scale(1.018, .922) rotate(1.5deg); }
+      82% { transform: scaleY(1.009); }
+    }
+    #stage.act-lean { --pet-motion: lean 1.44s ease-in-out; }
+    @keyframes lean {
+      0%, 100% { transform: none; }
+      12% { transform: translateX(-3px) rotate(-4deg) scale(.97); }
+      41%, 68% { transform: translate(4px, -3px) rotate(17deg) scale(.96, .9); }
+      91% { transform: rotate(-2deg); }
+    }
+    #stage.act-recoil { --pet-motion: recoil .94s ease-in-out; }
+    @keyframes recoil {
+      0%, 100% { transform: none; }
+      22% { transform: translate(-6px, -22px) rotate(-9deg) scale(.78); }
+      43% { transform: translate(-5px, -17px) rotate(-7deg) scale(.81); }
+      74% { transform: translateY(2px) rotate(2deg) scale(1.04, .94); }
+      87% { transform: scaleY(1.02); }
+    }
+    #stage.idle-sleepy-nod { --pet-motion: sleepyNod 2.5s ease-in-out; }
+    @keyframes sleepyNod {
+      0%, 100% { transform: none; }
+      42% { transform: rotate(-2deg) scaleY(.96); }
+      61%, 68% { transform: rotate(-4deg) scale(.98, .90); }
+      82% { transform: rotate(.6deg) scaleY(1.016); }
     }
 
     /* 文字气泡已交由独立浮层窗口渲染，本窗口内仅保留隐藏节点以兼容状态读取 */
@@ -298,10 +370,10 @@
   <script type="module" src="pet3d.js"></script>
   <script src="diag.js"></script>
   <script src="phrases.js"></script>
-  <script src="cake.js"></script>
-  <script src="dsh-pet.js"></script>
+  <script type="module" src="cake.js"></script>
+  <script type="module" src="dsh-pet.js"></script>
   <script src="vendor/supabase.js"></script>
-  <script src="supabase-client.js"></script>
-  <script src="interact.js"></script>
+  <script type="module" src="supabase-client.js"></script>
+  <script type="module" src="interact.js"></script>
 </body>
 </html>

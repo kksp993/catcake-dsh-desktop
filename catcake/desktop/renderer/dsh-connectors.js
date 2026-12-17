@@ -79,6 +79,7 @@ function createConnectorPanel({ showError, showToast, handleToggleEntry, getInve
     'office-work': { title: '办公文档处理', category: 'office', icon: 'W', desc: '创建、编辑并检查 Word、Excel、PPT 和 PDF 文件。' },
     'spreadsheet-analytics': { title: '表格与数据分析', category: 'office', icon: 'X', desc: '深入核对 Excel 公式、数据汇总与多维结构分析。' },
     'source-research': { title: '多源资料调研', category: 'research', icon: 'R', desc: '多源交叉检索、核对一手出处并输出带引用的结论。' },
+    'academic-research': { title: '科研文献助手', category: 'research', icon: 'A', desc: '检索论文、撰写综述，按 GB/T 7714 顺序编码引用，按需生成不含 DOI 的 BibTeX。' },
     'multi-source-briefing': { title: '多平台情报简报', category: 'research', icon: 'M', desc: '聚合网页、社区与学术来源，生成结构化对比简报。' },
     'video-digest': { title: '视频字幕与要点总结', category: 'media', icon: 'V', desc: '结合 B 站字幕、Whisper 语音转录和关键帧核实视频内容。' },
     'web-access-browser': { title: '浏览器渲染读取', category: 'media', icon: 'B', desc: '通过隔离 Edge 读取动态网页、交互页面并导出 PDF。' },

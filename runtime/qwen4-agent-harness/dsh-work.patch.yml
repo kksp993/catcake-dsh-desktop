@@ -8,7 +8,17 @@
       config:
         provider: bing
         fallbackOrder: [bing, ddg, ddg-lite, yahoo, so360]
-        disabledEngines: [searxng, anysearch, exa, tavily, keenable, firecrawl, parallel, perplexity, serpbase, serply, deepseek-tools, deepseek-official, you, baidu, kimi, aliyun, doubao, zhihu_global, zhihu_site, zhipu, bocha, metaso, openai, gemini, claude, grok, baidu_browser, so360_browser, sogou_browser, yandex_browser, mojeek_browser, ecosia_browser, brave_browser, google_browser, google_hk_browser, degoog, brave_api, serper, outcrawl, google, yandex_api, yuanbao, specstream, tapline, tinyfish, jina, wechat, toutiao, agy, yahoojp, seznam, naver, daum, mwmbl, sogou-video, csdn, so_51cto]
+        # Only the five engines in fallbackOrder are enabled by default.
+        disabledEngines: [
+          searxng, anysearch, exa, tavily, keenable, firecrawl, parallel, perplexity, serpbase, serply,
+          deepseek-tools, deepseek-official, you, baidu, kimi, aliyun, doubao, zhihu_global, zhihu_site,
+          zhipu, bocha, metaso, openai, gemini, claude, grok, so360-baike, so360-image, so360-news,
+          baidu_browser, so360_browser, sogou_browser, yandex_browser, mojeek_browser, ecosia_browser,
+          brave_browser, google_browser, google_hk_browser, bing_browser, degoog, brave_api, serper,
+          outcrawl, google, yandex_api, yuanbao, specstream, tapline, tinyfish, jina, wechat, toutiao,
+          agy, yahoojp, seznam, naver, daum, bilibili, googlenews, mwmbl, sogou-video, wikipedia,
+          stackoverflow, csdn, so_51cto
+        ]
         browserTierEnabled: false
         browserFetchTier: false
         fetchTakeover: false
@@ -26,10 +36,13 @@
     - id: parallel-web-search
       name: ./parallel-web-search.mjs
       config:
-        # Bing/DDG use Web Search Pro; exa-public uses only the anonymous MCP endpoint.
+        # Union dispatches each explicit engine; exa-public uses the anonymous MCP endpoint.
         engines: [bing, exa-public, ddg]
         batchTimeoutMs: 8000
         graceMs: 1500
+
+    - id: public-web-policy
+      name: ./public-web-policy.mjs
 
     - id: user-questions-bridge
       name: ./user-questions-bridge.mjs
@@ -98,8 +111,9 @@
 
 - id: web
   config:
-    searchProvider: web-search-pro
-    fetchProvider: web-search-pro
+    # Union's provider ID is ddg, independent of the requested search engine.
+    searchProvider: ddg
+    fetchProvider: http
 
 - id: agent-loop
   config:
@@ -108,7 +122,7 @@
 - id: tool-web
   disabled: false
   config:
-    # The local batched web_search and native web_fetch share the web provider above.
+    # Only search is replaced by our batched tool. Keep DSH's native HTTP reader.
     search: false
     fetch: true
     fetchTimeoutMs: 45000

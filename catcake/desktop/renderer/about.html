@@ -11,15 +11,28 @@
       color: #333;
       background: linear-gradient(160deg, #ffeef3 0%, #fff8ec 55%, #eef6ff 100%);
       min-height: 100vh;
+      display: grid;
+      grid-template-rows: 3fr 2fr;
+      gap: 12px;
+      padding: 18px 22px;
+    }
+    .card {
       display: flex;
       flex-direction: column;
+      justify-content: center;
+      background: rgba(255, 255, 255, .9);
+      border-radius: 16px;
+      padding: 16px 20px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, .05);
+    }
+    .profile {
       align-items: center;
-      padding: 22px 22px 18px;
+      text-align: center;
     }
     .icon {
-      width: 82px;
-      height: 82px;
-      border-radius: 22px;
+      width: 68px;
+      height: 68px;
+      border-radius: 18px;
       background: #fff;
       padding: 6px;
       object-fit: contain;
@@ -30,124 +43,100 @@
       0%, 100% { transform: translateY(0); }
       50% { transform: translateY(-6px); }
     }
+    .product {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      margin: 10px 0 20px;
+    }
     h1 {
-      font-size: 21px;
-      margin: 12px 0 2px;
+      font-size: 18px;
+      margin: 0;
       background: linear-gradient(90deg, #ff5c8a, #ff9e3d);
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
     }
-    .version { font-size: 12px; color: #999; margin-bottom: 16px; }
-
-    .card {
-      width: 100%;
-      background: rgba(255, 255, 255, .88);
-      border-radius: 14px;
-      padding: 14px 16px;
-      margin-bottom: 12px;
-      box-shadow: 0 2px 10px rgba(0, 0, 0, .05);
-    }
-    .card .label {
-      font-size: 11px;
-      color: #ff8fa3;
+    .version { font-size: 12px; color: #767681; }
+    .label {
+      margin: 0;
+      font-size: 12px;
+      color: #b44066;
       letter-spacing: 2px;
-      margin-bottom: 4px;
       font-weight: 600;
     }
     .author {
-      font-size: 19px;
+      margin: 3px 0 12px;
+      font-size: 36px;
+      line-height: 1.25;
       font-weight: 700;
       color: #2b2b33;
     }
-    .role-note {
-      margin-top: 4px;
-      font-size: 12.5px;
-      color: #666;
+    a {
+      color: #354368;
+      font-weight: 600;
+      text-decoration: none;
     }
-    .link {
+    a::after { content: ' ↗'; font-size: .9em; }
+    a:hover { text-decoration: underline; text-underline-offset: 3px; }
+    a:focus-visible { outline: 2px solid #b44066; outline-offset: 3px; }
+    .github {
+      padding: 7px 16px;
+      border-radius: 20px;
+      background: #fff0f4;
+      color: #a7385b;
+      font-size: 13px;
+    }
+    .credits { gap: 12px; }
+    .project, .contributors {
       display: flex;
-      align-items: center;
-      gap: 8px;
-      padding: 8px 10px;
-      margin-top: 8px;
-      border-radius: 9px;
-      background: #f7f7fb;
-      cursor: pointer;
-      transition: background .15s, transform .15s;
-      font-size: 12.5px;
-      color: #555;
-      word-break: break-all;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 4px 12px;
     }
-    .link:hover { background: #ffeef3; transform: translateX(3px); }
-    .link .tag {
-      flex-shrink: 0;
-      font-size: 11px;
-      padding: 1px 8px;
-      border-radius: 6px;
-      color: #fff;
-    }
-    .tag.dsh { background: #2d5bff; }
-    .thanks-origin {
-      font-size: 14px;
-      color: #444;
-      margin-top: 2px;
-    }
-    .thanks {
-      font-size: 13.5px;
-      color: #666;
+    .contributors {
       margin-top: 6px;
+      font-size: 12px;
+      color: #636375;
     }
-    .thanks-origin b,
-    .thanks b { color: #ff5c8a; }
-    .dsh-note {
-      margin-top: 4px;
-      font-size: 12.5px;
-      color: #666;
-    }
-    .footer {
-      margin-top: auto;
-      padding-top: 6px;
-      font-size: 11px;
-      color: #aaa;
+    .credits .project + .project {
+      padding-top: 12px;
+      border-top: 1px solid #edeaf0;
     }
   </style>
 </head>
 <body>
-  <img class="icon" src="assets/tray-cake-default.png" alt="猫猫糕-DSH" />
-  <h1>猫猫糕-DSH</h1>
-  <div class="version">v0.1.0</div>
-
-  <div class="card">
+  <header class="card profile">
+    <img class="icon" src="assets/tray-cake-default.png" alt="" />
+    <div class="product">
+      <h1>猫猫糕-DSH</h1>
+      <span class="version">v0.1.0</span>
+    </div>
     <div class="label">作者</div>
-    <div class="author">CatCake DSH</div>
-    <div class="role-note">桌宠任务提示 · DSH 会话与工具 · 模型管理 · 手机接续</div>
-  </div>
+    <div class="author">Kksp993</div>
+    <a class="github" href="https://github.com/kksp993">GitHub · @kksp993</a>
+  </header>
 
-  <div class="card">
-    <div class="label">特别鸣谢</div>
-    <div class="thanks-origin">原版「桌宠猫猫糕」作者：<b>@渊源远愿</b></div>
-    <div class="thanks"><b>@黎昼</b>　<b>@Ricer_Chung</b>　<b>@素素素嘻🌱</b>　<b>@Kimi</b></div>
-  </div>
-
-  <div class="card">
-    <div class="label">项目来源</div>
-    <div class="dsh-note">复用「桌宠猫猫糕」v3.2.1 的桌宠、交互和移动端基础，本项目独立维护。</div>
-    <div class="link" data-url="https://github.com/jinghangyan/StarRail_CatCakesDesktopPet">
-      github.com/jinghangyan/StarRail_CatCakesDesktopPet
+  <section class="card credits">
+    <h2 class="label">特别鸣谢</h2>
+    <div class="project">
+      <a href="https://github.com/jinghangyan/StarRail_CatCakesDesktopPet">桌宠猫猫糕</a>
+      <span>@渊源远愿</span>
+      <div class="contributors">
+        <span>@黎昼</span><span>@Ricer_Chung</span><span>@素素素嘻🌱</span><span>@Kimi</span>
+      </div>
     </div>
-    <div class="dsh-note">Agent 运行时与工具框架基于 DeepSeek Harness（@deepseek-ai/dsh）构建</div>
-    <div class="link" data-url="https://github.com/deepseek-ai/deepseek-harness">
-      <span class="tag dsh">DSH</span>
-      github.com/deepseek-ai/deepseek-harness
+    <div class="project">
+      <a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a>
     </div>
-  </div>
-
-  <div class="footer">双击开聊，贴边等结果。喵～</div>
+  </section>
 
   <script>
-    document.querySelectorAll('.link[data-url]').forEach((el) => {
-      el.onclick = () => window.api.openExternal(el.dataset.url);
+    document.querySelectorAll('a[href]').forEach((link) => {
+      link.addEventListener('click', (event) => {
+        event.preventDefault();
+        window.api.openExternal(link.href);
+      });
     });
   </script>
 </body>

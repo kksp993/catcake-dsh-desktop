@@ -32,7 +32,7 @@ or kill the inference engine just to apply this configuration.
 
 ## Missing progress visibility
 
-In DSH 0.2.2-rc.5, `dsh-headless/src/json-stream.ts` projects committed turn/step,
+In DSH 0.3.0-rc.3, `dsh-headless/src/json-stream.ts` projects committed turn/step,
 text, tool and final events, but not `compaction/start` or `compaction/end`.
 Therefore both custom front ends can appear silent during compaction. Absence of
 visible steps is not evidence of a deadlock.

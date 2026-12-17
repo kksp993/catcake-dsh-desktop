@@ -7,6 +7,7 @@ const VIDEO_TOOL = 'mcp__h3__render_video';
 const VIDEO_ALLOWLIST = new Set([VIDEO_TOOL, 'ask_user_question']);
 const QQ_SEARCH = 'mcp__qq__search_messages';
 const QQ_ALLOWLIST = new Set([QQ_SEARCH]);
+const SLIPWING_ALLOWLIST = new Set(['mcp__slipwing__workflow_guide', 'mcp__slipwing__workflow_run']);
 const VIDEO_STEP_LIMIT = 6;
 const GENERAL_STEP_LIMIT = 96;
 const FAILURE_LIMIT = 3;
@@ -69,16 +70,17 @@ export function createFailureTracker() {
 
 export function apply(context) {
   const mode = process.env.CATCAKE_TOOL_POLICY;
-  if (!['video', 'general', 'qq'].includes(mode)) return;
+  if (!['video', 'general', 'qq', 'slipwing'].includes(mode)) return;
   const videoOnly = mode === 'video';
   const qqOnly = mode === 'qq';
-  const allowed = qqOnly ? QQ_ALLOWLIST : videoOnly ? VIDEO_ALLOWLIST : null;
+  const slipwingOnly = mode === 'slipwing';
+  const allowed = qqOnly ? QQ_ALLOWLIST : videoOnly ? VIDEO_ALLOWLIST : slipwingOnly ? SLIPWING_ALLOWLIST : null;
   const trace = payload => process.stdout.write(`${JSON.stringify({ type: 'catcake_tool_policy', mode, ...payload })}\n`);
   context.on('agent/created', ({ agent }) => {
     const scopedTools = agent.ctx.tools;
+    const getVisibleToolNames = () => scopedTools.getAll(agent).map(tool => tool.name);
     if (allowed) {
-      const available = scopedTools.definitions(agent).map(tool => tool.name);
-      scopedTools.restrict({ allow: available.filter(tool => allowed.has(tool)) });
+      scopedTools.restrict({ allow: getVisibleToolNames().filter(tool => allowed.has(tool)) });
     }
     const trackFailure = createFailureTracker();
     let blocked;
@@ -102,14 +104,19 @@ export function apply(context) {
       if (proposal.agent !== agent) return next();
       steps += 1;
       if (qqOnly) {
-        const visible = scopedTools.definitions(agent).map(tool => tool.name);
+        const visible = getVisibleToolNames();
         if (visible.length !== 1 || visible[0] !== QQ_SEARCH) blocked = 'qq_unavailable';
         else if (steps > 5) blocked = 'qq_step_limit';
       } else if (videoOnly) {
-        const visible = scopedTools.definitions(agent).map(tool => tool.name);
+        const visible = getVisibleToolNames();
         if (!visible.includes(VIDEO_TOOL)) blocked = 'h3_unavailable';
         else if (visible.some(tool => !VIDEO_ALLOWLIST.has(tool))) blocked = 'unexpected_tools';
         else if (steps > VIDEO_STEP_LIMIT) blocked = 'video_step_limit';
+      } else if (slipwingOnly) {
+        const visible = getVisibleToolNames();
+        if (visible.length !== SLIPWING_ALLOWLIST.size || visible.some(tool => !SLIPWING_ALLOWLIST.has(tool))) {
+          blocked = 'slipwing_unavailable';
+        } else if (steps > GENERAL_STEP_LIMIT) blocked = 'step_limit';
       } else if (steps > GENERAL_STEP_LIMIT) blocked = 'step_limit';
       if (!blocked) return next();
       // Refuse the next inference, not the running process: DSH can close and flush its turn.

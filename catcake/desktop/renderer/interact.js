@@ -12,6 +12,11 @@
   const resizer = document.getElementById('resizer');
   const hint = document.getElementById('hint');
   let resizing = false;
+  let inSidebar = false;
+  window.api.onPetVisible((visible, sidebar) => {
+    if (!visible || inSidebar !== sidebar) resetGesture();
+    inSidebar = sidebar;
+  });
 
   // 手柄默认隐藏，配置开启才显示
   window.api.getConfig().then((cfg) => {
@@ -38,6 +43,7 @@
   }
 
   function updateIgnore(e) {
+    if (inSidebar) return;
     // 拖动/拉伸过程中必须保持接收，否则窗口会丢鼠标
     if (dragging || resizing) { setIgnore(false); return; }
     const hit = (window.cakeHitTest && window.cakeHitTest(e.clientX, e.clientY)) ||
@@ -91,8 +97,18 @@
     return phrases[Math.floor(Math.random() * phrases.length)];
   }
 
+  function interactWithPet(event) {
+    const pointer = event && { x: event.clientX / window.innerWidth, y: event.clientY / window.innerHeight };
+    window.cakeAction(undefined, pointer);
+    window.cakeGlow(1500);
+    window.playMeow();
+    window.showPetBubble(randomPhrase(), 2000);
+  }
+  window.api.onPetInteract(interactWithPet);
+
   window.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || e.target === resizer) return; // 右键留给菜单，手柄走拉伸
+    if (inSidebar && !e.shiftKey) return;
     // 只认点在猫本体上的按下：右键菜单开关 / 其它窗口（设置、联机）叠盖时，窗口可能
     // 短暂处于接收态，误落在透明区域的 mousedown 不能再把猫拖走（bug：右键后拖别的窗口猫跟着动）
     if (window.cakeHitTest && !window.cakeHitTest(e.clientX, e.clientY)) {
@@ -122,7 +138,7 @@
     if (!moved && Math.abs(totalDx) + Math.abs(totalDy) > 6) {
       moved = true;
       // 开始拖着走（非旋转）：播官方移动动画（MoveAS→Move 循环）
-      if (!rotating && window.pet3d && window.pet3d.available) window.pet3d.dragStart();
+      window.cakeMotion.setGesture(rotating ? 'rotate' : 'drag');
     }
     if (moved) {
       if (rotating) {
@@ -132,7 +148,7 @@
         // 窗口位移由主进程跟踪光标计算（缩放屏下两边坐标单位可能不一致）
         window.api.dragMove();
         // 通知 3D 层还在动（拖静止超时它会自己停走路循环）
-        if (window.pet3d && window.pet3d.dragPulse) window.pet3d.dragPulse();
+        window.cakeMotion.dragPulse();
       }
     }
     lastX = e.screenX;
@@ -143,6 +159,7 @@
     // 旋转拖动结束：持久化视角；Shift+按下不算点击（不触发动作）
     if (rotating) {
       window.api.setGestureHold(false);
+      window.cakeMotion.setGesture(null);
       if (moved) window.pet3d.saveViewAngle();
       rotating = false;
       dragging = false;
@@ -151,15 +168,11 @@
     // 主进程光标跟踪收尾
     if (dragging) window.api.dragEnd();
     // 拖着走结束：回 StandBy
-    if (moved && window.pet3d && window.pet3d.available) window.pet3d.dragEnd();
+    if (moved) window.cakeMotion.setGesture(null);
     // 原地点击且点在猫猫糕本体上（透明区域已穿透，不会收到事件）
     if (dragging && !moved && !resizing &&
         (!window.cakeHitTest || window.cakeHitTest(e.clientX, e.clientY))) {
-      // 随机动作 + 轮廓光 + 猫叫 + 专属台词
-      window.cakeAction();
-      window.cakeGlow(1500);
-      window.playMeow();
-      window.showPetBubble(randomPhrase(), 2000);
+      interactWithPet(e);
     }
     dragging = false;
   });
@@ -167,6 +180,7 @@
   // 状态硬化：窗口失焦 / 右键菜单弹出时，可能错过 mouseup（菜单模态吞掉），
   // 不把拖动/拉伸/旋转状态带出本次手势，避免「右键后拖别的窗口猫跟着动」
   function resetGesture() {
+    window.cakeMotion.setGesture(null);
     if (dragging && !rotating) window.api.dragEnd();
     if (rotating) window.api.setGestureHold(false);
     if (resizing) window.api.resizeEnd();
@@ -179,11 +193,15 @@
   // 验收/排查用：当前手势状态
   window.__interactDebug = () => ({ dragging, resizing, rotating, moved });
 
+  window.addEventListener('click', (event) => {
+    if (inSidebar && !event.shiftKey) interactWithPet(event);
+  });
+
   // 普通双击打开 DSH；Shift+双击保留原来的视角复位。
   window.addEventListener('dblclick', (e) => {
     if (window.cakeHitTest && !window.cakeHitTest(e.clientX, e.clientY)) return;
     resetGesture();
     if (e.shiftKey && window.pet3d?.available) window.pet3d.resetView();
-    else window.api.openDshChat();
+    else if (!inSidebar) window.api.openDshChat();
   });
 })();

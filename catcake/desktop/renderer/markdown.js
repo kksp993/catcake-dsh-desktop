@@ -1788,11 +1788,12 @@
   function formatToolUrlTarget(rawUrl) {
     try {
       const parsed = new URL(String(rawUrl || '').trim());
+      if (!['http:', 'https:'].includes(parsed.protocol)) return '';
       const host = parsed.hostname.replace(/^www\./i, '');
       const pathname = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : '';
       return clipToolTarget(`${host}${pathname}`);
     } catch {
-      return clipToolTarget(rawUrl);
+      return '';
     }
   }
 
@@ -1846,8 +1847,9 @@
         known: true,
       };
     }
-    if (lower === 'web_fetch') {
-      return { label: '读取网页', target: pickFirstArg(nestedArgs, ['url'], formatToolUrlTarget), known: true };
+    if (lower === 'web_fetch' || lower === 'advance_fetch') {
+      const label = lower === 'advance_fetch' ? '深度读取网页' : '读取网页';
+      return { label, target: pickFirstArg(nestedArgs, ['url'], formatToolUrlTarget), known: true };
     }
     if (lower === 'skill' || lower === 'load_skill') {
       return { label: '加载技能', target: pickFirstArg(input, ['name', 'skill', 'skillName']), known: true };
@@ -1870,6 +1872,12 @@
     }
     if (['subagent', 'invoke_subagent'].includes(lower)) {
       return { label: '调用子智能体', target: pickFirstArg(input, ['role', 'Role', 'task', 'prompt', 'description']), known: true };
+    }
+    if (lower === 'cua_run_code') {
+      return { label: '电脑操作 (CUA)', target: '', known: true };
+    }
+    if (lower === 'mcp__slipwing__workflow_guide' || lower === 'mcp__slipwing__workflow_run') {
+      return { label: 'Slipwing', target: lower.endsWith('__workflow_guide') ? '读取指南' : '后台工作流', known: true };
     }
     if (lower === 'ask_user_question') {
       return { label: '向你提问', target: pickFirstArg(input, ['title', 'question']), known: true };
@@ -1919,8 +1927,27 @@
         return { label, target: pickFirstArg(input, ['query', 'keyword', 'video_id', 'bvid', 'path']), known: true };
       }
       if (server === 'browser') {
-        const label = fn.includes('navigate') ? '打开网页' : '操作浏览器';
-        return { label, target: pickFirstArg(input, ['url'], formatToolUrlTarget) || pickFirstArg(input, ['text', 'selector', 'query']), known: true };
+        const action = fn.replace(/^browser_/, '');
+        if (action === 'wait_for') {
+          const text = pickFirstArg(nestedArgs, ['textGone', 'text']);
+          const label = text ? (nestedArgs.textGone ? '等待网页文字消失' : '等待网页文字') : '等待网页';
+          const seconds = Number(nestedArgs.time);
+          const target = text || (Number.isFinite(seconds) && seconds > 0 ? `${seconds} 秒` : '');
+          return { label, target, known: true };
+        }
+        const actions = {
+          navigate: '打开网页', navigate_back: '返回上一个网页', snapshot: '读取页面快照',
+          click: '点击网页元素', hover: '悬停在网页元素', drag: '拖动网页元素',
+          type: '在网页中输入', fill_form: '填写网页表单', select_option: '选择网页选项',
+          press_key: '在网页中按键', find: '查找网页元素', take_screenshot: '截取网页画面',
+          tabs: '管理浏览器标签页', close: '关闭浏览器', evaluate: '执行网页脚本',
+          file_upload: '上传网页文件', handle_dialog: '处理网页对话框',
+        };
+        // Do not put typed text, form values, scripts or file paths in the timeline.
+        const label = Object.hasOwn(actions, action) ? actions[action] : '操作浏览器';
+        const target = action === 'navigate' ? pickFirstArg(nestedArgs, ['url'], formatToolUrlTarget)
+          : pickFirstArg(nestedArgs, ['element']);
+        return { label, target, known: true };
       }
       if (server === 'academic_search') {
         return { label: '检索学术文献', target: pickFirstArg(input, ['query', 'doi', 'title']), known: true };

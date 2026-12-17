@@ -113,7 +113,8 @@ class EdgeHide {
   }
 
   dockSide(side = 'right', displayId = null) {
-    if (this.suspended || this.petWindow.isDestroyed()) return;
+    // Remember the startup dock even if chat owns the pet. collapse() waits for resume().
+    if (this.petWindow.isDestroyed()) return;
     if (!['left', 'right', 'top'].includes(side)) return;
     const display = (displayId != null && screen.getAllDisplays().find((d) => d.id === displayId)) ||
       screen.getDisplayMatching(this.petWindow.getContentBounds());

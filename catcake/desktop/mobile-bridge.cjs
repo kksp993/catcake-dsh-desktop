@@ -1449,6 +1449,14 @@ class MobileBridge {
     }
 
     const prevMap = new Map(prev.messages.map((m) => [m.id, m]));
+    const nextIds = new Set(next.messages.map((m) => m.id));
+    if (prev.messages.some((m) => !nextIds.has(m.id))) {
+      this.revision += 1;
+      next.revision = this.revision;
+      this._lastProjected = next;
+      this.broadcastSse('snapshot', next);
+      return;
+    }
     const changedMessages = [];
     for (const msg of next.messages) {
       const old = prevMap.get(msg.id);

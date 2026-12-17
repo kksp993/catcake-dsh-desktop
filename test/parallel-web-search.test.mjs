@@ -2,6 +2,51 @@ import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { apply, createParallelSearch, resolveMaxQueries } from '../runtime/qwen4-agent-harness/parallel-web-search.mjs';
+import { adaptSearchProvider } from '../runtime/qwen4-agent-harness/parallel-union-search.mjs';
+
+test('web_search closes each query worker on cutoff, deadline and stop, including transports that ignore abort', async () => {
+  const closed = [];
+  const nativeCalls = [];
+  const provider = adaptSearchProvider({
+    search({ engine }) {
+      nativeCalls.push(engine);
+      return { sources: [] };
+    },
+  }, { disabledEngines: { get: () => ['so360'] } }, (_config, query) => {
+    const stalled = Promise.withResolvers();
+    return {
+      execute({ engines: [engine] }) {
+        if (query === 'fast' && engine === 'bing') return { sources: [{ url: 'https://example.org/', title: query }] };
+        return stalled.promise;
+      },
+      async close() {
+        await delay(1);
+        closed.push(query);
+        stalled.reject(new Error('Worker terminated'));
+      },
+    };
+  });
+  const search = createParallelSearch(provider.search, {
+    engines: ['bing', 'ddg', 'so360', 'searxng'], graceMs: 10, batchTimeoutMs: 120,
+  });
+  const caller = new AbortController();
+  const watchdog = setTimeout(() => caller.abort(), 3000);
+  try {
+    const result = await search(['fast', 'slow'], caller.signal);
+    assert.deepEqual(result.queries.map(query => query.attempts.map(attempt => attempt.status)), [
+      ['ok', 'cutoff', 'unavailable', 'empty'], ['timeout', 'timeout', 'unavailable', 'empty'],
+    ]);
+    assert.deepEqual(closed, ['fast', 'slow']);
+    assert.deepEqual(nativeCalls, ['searxng', 'searxng']);
+    const pending = search(['stop'], caller.signal);
+    await delay(5);
+    caller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.deepEqual(closed, ['fast', 'slow', 'stop']);
+  } finally {
+    clearTimeout(watchdog);
+  }
+});
 
 test('registers with only the injected services and honors the plugin configuration argument', async () => {
   let registeredTool;

@@ -4,6 +4,7 @@
   let channel = null;
   let myId = null;
   let hintDismissed = false;
+  let hintTimer;
 
   const hint = document.getElementById('hint');
   const hintText = document.getElementById('hintText');
@@ -26,10 +27,14 @@
 
   function showHint(msg, respectDismiss) {
     if (respectDismiss && hintDismissed) return;
+    clearTimeout(hintTimer);
     hintText.textContent = msg;
     hint.style.display = 'flex';
+    // 本地使用时暂时提示登录入口，连接故障仍常驻。
+    if (respectDismiss) hintTimer = setTimeout(hideHint, 5000);
   }
   function hideHint() {
+    clearTimeout(hintTimer);
     hint.style.display = 'none';
   }
 
@@ -78,20 +83,14 @@
     const cfg = await window.api.getConfig();
     if (cfg.dnd === true) return;
     const name = await senderName(row.sender_id);
-    const pet = window.pet3d && window.pet3d.available ? window.pet3d : null;
     if (row.kind === 'blink') {
-      // 戳一戳 = 被打的反应（Hit）+ 眯眼笑 2.5s；Hit 剪辑缺失或 2D 模式时退回随机动作
-      if (pet && pet.play('Hit')) {
-        pet.setExpression('CloseEye');
-        setTimeout(() => pet.clearExpression(), 2500);
-      } else if (window.cakeAction) window.cakeAction();
+      window.cakeMotion.dispatch({ type: 'social.poke' });
       window.playMeow();
       window.cakeGlow(3000);
       emitBubble(`✨ ${name} 戳了戳你`, 4000);
       notify('桌宠猫猫糕', `${name} 向你发送了提醒`);
     } else {
-      // 收到文字消息 = 说话动作（Talk01）；剪辑缺失或 2D 模式退回随机动作
-      if (!pet || !pet.play('Talk01')) { if (window.cakeAction) window.cakeAction(); }
+      window.cakeMotion.dispatch({ type: 'social.message' });
       window.playMeow();
       window.cakeGlow(2000);
       emitBubble(`${name}: ${row.content}`, 8000);

@@ -23,12 +23,8 @@
     </section>
     <footer class="sidebar-footer" aria-label="猫猫糕陪伴与窗口控制">
       <button id="sidebarPetBtn" type="button" class="sidebar-pet-btn" title="点一点猫猫糕，陪你聊聊天">
-        <span id="sidebarPetSpeech" class="sidebar-pet-speech" hidden></span>
-        <span id="sidebarPetStage" class="sidebar-pet-stage" aria-hidden="true">
-          <span id="sidebarPetShadow" class="sidebar-pet-shadow"></span>
-          <span id="sidebarPetGlow" class="sidebar-pet-glow"></span>
-          <img id="sidebarPetImg" src="cakes3d/cake01.webp" alt="猫猫糕" draggable="false">
-        </span>
+        <span id="sidebarPetStage" class="sidebar-pet-stage" aria-hidden="true"></span>
+        <span id="sidebarPetSpeech" class="sidebar-pet-speech" aria-live="polite" hidden></span>
         <span id="sidebarPetCaption" class="sidebar-pet-caption">点我互动 · 猫猫糕</span>
       </button>
       <div class="sidebar-window-actions">
@@ -306,6 +302,18 @@
       <div class="modal-actions">
         <button type="button" id="deleteCancelBtn">取消</button>
         <button type="button" id="deleteConfirmBtn" class="btn-danger">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirmRecallModal" class="modal-backdrop" hidden>
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="recallModalTitle">
+      <h2 id="recallModalTitle">确认撤回对话</h2>
+      <p id="recallTargetSummary" class="modal-summary"></p>
+      <div id="recallDetailBox" class="recall-detail-box" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="recallCancelBtn">取消</button>
+        <button type="button" id="recallConfirmBtn" class="btn-accent-solid">确认撤回</button>
       </div>
     </div>
   </div>

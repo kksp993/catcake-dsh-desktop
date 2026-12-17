@@ -83,14 +83,17 @@ $electronExecutable = Join-Path $desktopDirectory 'node_modules\electron\dist\el
 if (-not (Test-Path -LiteralPath $electronExecutable)) {
     throw 'Electron is missing. Run npm ci in the desktop directory first.'
 }
-$nodeExecutable = (Get-Command node.exe -ErrorAction Stop).Source
 $startInformation = New-Object System.Diagnostics.ProcessStartInfo
 $startInformation.FileName = $electronExecutable
 $startInformation.Arguments = '"' + $desktopDirectory + '" --chat --manage-model'
 $startInformation.WorkingDirectory = $desktopDirectory
 $startInformation.UseShellExecute = $false
 $startInformation.EnvironmentVariables.Remove('ELECTRON_RUN_AS_NODE')
-$startInformation.EnvironmentVariables['DSH_DESKTOP_NODE'] = $nodeExecutable
+# The desktop prefers the locked project runtime. Only resolve PATH for a missing optional package.
+$projectNode = Join-Path $projectDirectory 'runtime\qwen4-agent-harness\node_modules\node-win-x64\bin\node.exe'
+if (-not $env:DSH_DESKTOP_NODE -and -not (Test-Path -LiteralPath $projectNode -PathType Leaf)) {
+    $startInformation.EnvironmentVariables['DSH_DESKTOP_NODE'] = (Get-Command node.exe -ErrorAction Stop).Source
+}
 $noProxyHosts = @($env:NO_PROXY -split ',' | ForEach-Object { $_.Trim() -replace '^\[([0-9a-fA-F:.]+)\](?::\d+)?$', '$1' } | Where-Object { $_ }) + @('127.0.0.1', 'localhost', '::1')
 $startInformation.EnvironmentVariables['NO_PROXY'] = ($noProxyHosts | Select-Object -Unique) -join ','
 $startInformation.EnvironmentVariables['no_proxy'] = $startInformation.EnvironmentVariables['NO_PROXY']

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, net } = require('electron');
+const { app, BaseWindow, BrowserWindow, WebContentsView, Menu, ipcMain, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { EdgeHide } = require('./edge-hide.cjs');
@@ -34,6 +34,10 @@ function mergeConfig(patch) {
 if (readConfig().forceGpu) app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
 let petWin = null;
+let petView = null;
+let sidebarChat = null;
+let sidebarBounds = null;
+let desktopPetHidden = false;
 let petWinReady = false;
 let edgeHide = null;
 let bubbleWin = null;
@@ -132,7 +136,7 @@ function requestDynamicIcons(appearance) {
   const key = `${appearance.cake}|${appearance.renderMode}|${appearance.theme?.accent || ''}|${appearance.theme?.surfaceBg || ''}`;
   if (key === lastIconAppearanceKey) return;
   lastIconAppearanceKey = key;
-  petWin.webContents.send('tray:render-icons', appearance);
+  petView.webContents.send('tray:render-icons', appearance);
 }
 
 function syncAppearance(cfg = readConfig()) {
@@ -284,18 +288,21 @@ function createPetWindow() {
     area.y + Math.max(0, area.height - height),
     Math.round(area.y + area.height * 0.3 - height / 2),
   ));
-  petWin = new BrowserWindow({
+  // A BaseWindow has no renderer of its own. Move the one live pet view, never its pixels.
+  petWin = new BaseWindow({
     x: initX,
     y: initY,
     width: size,
     height,
-    show: !dockOnStartup,
+    show: false,
     transparent: true,
     frame: false,
     resizable: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     hasShadow: false,
+  });
+  petView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -305,30 +312,40 @@ function createPetWindow() {
       backgroundThrottling: false,
     },
   });
-
+  petView.setBackgroundColor('#00000000');
+  petWin.contentView.addChildView(petView);
+  petWin.contentView.on('bounds-changed', layoutDesktopPet);
+  layoutDesktopPet();
+  petWin.once('closed', () => petView.webContents.close());
   edgeHide = new EdgeHide(petWin);
   bubbleWin = new BubbleWindow(petWin);
   petWin.setAlwaysOnTop(true, 'screen-saver');
   applyPrefs(cfg);
-  if (dockOnStartup) {
-    edgeHide.dockSide('right', primary.id);
-  }
+  // Avoid flashing the desktop pet or tab while the initial chat loads.
+  if (process.argv.includes('--chat')) edgeHide.suspend();
+  if (dockOnStartup) edgeHide.dockSide('right', primary.id);
+  else if (!edgeHide.suspended) petWin.showInactive();
   petWinReady = false;
-  petWin.loadFile(path.join(__dirname, 'renderer', 'index.html'));
-  petWin.webContents.on('did-finish-load', () => {
+  for (const eventName of ['show', 'hide', 'minimize', 'restore']) {
+    petWin.on(eventName, publishPetVisibility);
+  }
+  const contents = petView.webContents;
+  contents.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  contents.on('did-finish-load', () => {
     diagMain('[webContents] did-finish-load');
     petWinReady = true;
+    publishPetVisibility();
     lastIconAppearanceKey = '';
     requestDynamicIcons(buildAppearance());
   });
-  petWin.webContents.on('did-fail-load', (_e, code, desc, url, mainFrame) => {
+  contents.on('did-fail-load', (_e, code, desc, url, mainFrame) => {
     diagMain(`[webContents] did-fail-load code=${code} desc=${desc} mainFrame=${mainFrame} url=${url}`);
   });
-  petWin.webContents.on('render-process-gone', (_e, details) => diagMain(`[render-process-gone] ${JSON.stringify(details)}`));
-  petWin.webContents.on('unresponsive', () => diagMain('[webContents] unresponsive'));
-  petWin.webContents.on('responsive', () => diagMain('[webContents] responsive'));
-  petWin.webContents.on('console-message', (_e, level, message, line, sourceId) => {
-    if (level >= 2) diagMain(`[console] level=${level} ${message} @ ${sourceId}:${line}`);
+  contents.on('render-process-gone', (_e, details) => diagMain(`[render-process-gone] ${JSON.stringify(details)}`));
+  contents.on('unresponsive', () => diagMain('[webContents] unresponsive'));
+  contents.on('responsive', () => diagMain('[webContents] responsive'));
+  contents.on('console-message', ({ level, message, lineNumber, sourceId }) => {
+    if (level === 'warning' || level === 'error') diagMain(`[console] level=${level} ${message} @ ${sourceId}:${lineNumber}`);
   });
 
   // 默认鼠标穿透（透明区域能点到下面的应用），
@@ -336,11 +353,11 @@ function createPetWindow() {
   petWin.setIgnoreMouseEvents(true, { forward: true });
 
   // 右键菜单
-  petWin.webContents.on('context-menu', () => {
+  contents.on('context-menu', () => {
     dlog('[context-menu] popup');
     edgeHide?.setHold('menu', true);
     buildPetMenu().popup({
-      window: petWin,
+      window: sidebarChat || petWin,
       callback: () => edgeHide?.setHold('menu', false),
     });
   });
@@ -353,13 +370,92 @@ function isMinimizedToTray() {
   return trayRestoreState !== null;
 }
 
+function layoutDesktopPet() {
+  if (sidebarChat || !petWin || petWin.isDestroyed()) return;
+  const [width, height] = petWin.getContentSize();
+  petView.setBounds({ x: 0, y: 0, width, height });
+}
+
+function layoutSidebarPet(bounds) {
+  // DOM dialogs cannot cover a native child view. The chat sends null while occluded.
+  if (bounds) {
+    const { x: left, y: top, width, height } = bounds;
+    if (![left, top, width, height].every(Number.isFinite) || left < 0 || top < 0 ||
+        width <= 0 || height <= 0 || left + width > 248 || height > 180) return;
+  }
+  sidebarBounds = bounds;
+  if (!sidebarChat) return;
+  if (!bounds) {
+    petView.setVisible(false);
+    return;
+  }
+  const zoom = sidebarChat.webContents.getZoomFactor();
+  petView.setBounds({
+    x: Math.round(bounds.x * zoom), y: Math.round(bounds.y * zoom),
+    width: Math.round(bounds.width * zoom), height: Math.round(bounds.height * zoom),
+  });
+  petView.setVisible(true);
+}
+
+function publishPetVisibility() {
+  if (!petWinReady || !petWin || petWin.isDestroyed()) return;
+  const inSidebar = Boolean(sidebarChat);
+  const visible = !isMinimizedToTray() && (inSidebar || (petWin.isVisible() && !petWin.isMinimized()));
+  petView.webContents.send('pet:visible', visible, inSidebar);
+}
+
+function showDesktopPet() {
+  if (sidebarChat || isMinimizedToTray() || !petWin || petWin.isDestroyed()) return;
+  if (edgeHide.resume() || desktopPetHidden) return;
+  petWin.showInactive();
+}
+
+function bindPetToChat(chat) {
+  sidebarBounds = null;
+  const enterSidebar = () => {
+    if (sidebarChat || isMinimizedToTray() || !petWin || petWin.isDestroyed()) return;
+    // Change ownership before hide: a handoff must not cancel an in-flight action.
+    sidebarChat = chat;
+    edgeHide.suspend();
+    bubbleWin.hide();
+    petWin.hide();
+    petWin.contentView.removeChildView(petView);
+    chat.contentView.addChildView(petView);
+    layoutSidebarPet(sidebarBounds);
+    publishPetVisibility();
+  };
+  const leaveSidebar = () => {
+    if (sidebarChat !== chat || !petWin || petWin.isDestroyed()) return;
+    sidebarChat = null;
+    if (!chat.isDestroyed()) {
+      chat.contentView.removeChildView(petView);
+      chat.webContents.send('dsh:pet-bubble', null);
+    }
+    petWin.contentView.addChildView(petView);
+    layoutDesktopPet();
+    petView.setVisible(true);
+    showDesktopPet();
+    publishPetVisibility();
+  };
+  chat.on('show', enterSidebar);
+  chat.on('restore', enterSidebar);
+  chat.on('hide', leaveSidebar);
+  chat.on('minimize', leaveSidebar);
+  chat.once('closed', leaveSidebar);
+}
+
+function interactWithSidebarPet() {
+  if (sidebarChat && petWinReady && !isMinimizedToTray()) petView.webContents.send('pet:interact');
+}
+
 function isPetVisible() {
-  return Boolean(petWin && !petWin.isDestroyed() && (petWin.isVisible() || edgeHide?.tucked));
+  return Boolean(petWin && !petWin.isDestroyed() && (sidebarChat || petWin.isVisible() || edgeHide?.tucked));
 }
 
 function togglePetVisibility() {
-  if (isMinimizedToTray() || !petWin || petWin.isDestroyed()) return;
-  if (isPetVisible()) {
+  if (sidebarChat || isMinimizedToTray() || !petWin || petWin.isDestroyed()) return;
+  desktopPetHidden = isPetVisible();
+  if (desktopPetHidden) {
     edgeHide?.undock({ show: false });
     petWin.hide();
   } else {
@@ -370,8 +466,8 @@ function togglePetVisibility() {
 function minimizeToTray() {
   if (isMinimizedToTray() || !tray || tray.isDestroyed()) return;
   const windows = BrowserWindow.getAllWindows().filter((window) =>
-    window !== petWin && window !== edgeHide?.tab && window !== bubbleWin?.win && (window.isVisible() || window.isMinimized()));
-  trayRestoreState = { windows, focusedWindow: BrowserWindow.getFocusedWindow(), restorePet: isPetVisible() };
+    window !== edgeHide?.tab && window !== bubbleWin?.win && (window.isVisible() || window.isMinimized()));
+  trayRestoreState = { windows, focusedWindow: BrowserWindow.getFocusedWindow() };
   tray.setToolTip('猫猫糕 · 已最小化到托盘');
   require('./dsh-desktop.cjs').setCredentialManagerVisible(false);
   bubbleWin?.hide();
@@ -386,11 +482,9 @@ function minimizeToTray() {
 
 function restoreFromTray() {
   if (!trayRestoreState) return false;
-  const { windows, focusedWindow, restorePet } = trayRestoreState;
+  const { windows, focusedWindow } = trayRestoreState;
   trayRestoreState = null;
   tray.setToolTip('桌宠猫猫糕');
-  const restoredDock = edgeHide?.resume();
-  if (restorePet && !restoredDock && petWin && !petWin.isDestroyed()) petWin.showInactive();
   const remainingWindows = windows.filter((window) => !window.isDestroyed());
   const foregroundWindow = remainingWindows.includes(focusedWindow) ? focusedWindow : remainingWindows[0];
   for (const window of remainingWindows) {
@@ -398,17 +492,19 @@ function restoreFromTray() {
     if (window !== foregroundWindow) window.showInactive();
   }
   foregroundWindow?.show();
+  showDesktopPet();
   require('./dsh-desktop.cjs').setCredentialManagerVisible(true);
   return true;
 }
 
 function restorePetOnLaunch() {
-  if (restoreFromTray()) return;
-  if (!isPetVisible() && petWin && !petWin.isDestroyed()) petWin.showInactive();
+  if (restoreFromTray() || isPetVisible()) return;
+  desktopPetHidden = false;
 }
 
-function setEdgePetPhase(phase) {
-  edgeHide?.setAppearance({ dshPhase: phase });
+function updatePetState(state) {
+  edgeHide?.setAppearance({ dshPhase: state.phase });
+  if (petWinReady && !petView.webContents.isDestroyed()) petView.webContents.send('dsh:pet-state', state);
 }
 
 function notifyTaskCompleted() {
@@ -417,8 +513,8 @@ function notifyTaskCompleted() {
   if (dnd || showBubble === false) return;
 
   const durationMs = 3200;
-  edgeHide?.revealFor(durationMs);
-  petWin.webContents.send('dsh:task-completed', durationMs);
+  if (!sidebarChat) edgeHide?.revealFor(durationMs);
+  petView.webContents.send('dsh:task-completed', durationMs);
 }
 
 function getAppearance() {
@@ -437,7 +533,8 @@ function getAllowedSocialOrigin() {
   }
 }
 
-module.exports = { isMinimizedToTray, minimizeToTray, restorePetOnLaunch, setEdgePetPhase, notifyTaskCompleted, getAppearance, getAppIcon, getMaxSearchQueries, setMaxSearchQueries, getMaxLocalConcurrency, setMaxLocalConcurrency, getModelIdleUnloadMinutes, setModelIdleUnloadMinutes, getCompactionRatio, setCompactionRatio, getReasoningConfig, setReasoningConfig, getAllowedSocialOrigin };
+module.exports = { isMinimizedToTray, minimizeToTray, restorePetOnLaunch, bindPetToChat, layoutSidebarPet, interactWithSidebarPet,
+  updatePetState, notifyTaskCompleted, getAppearance, getAppIcon, getMaxSearchQueries, setMaxSearchQueries, getMaxLocalConcurrency, setMaxLocalConcurrency, getModelIdleUnloadMinutes, setModelIdleUnloadMinutes, getCompactionRatio, setCompactionRatio, getReasoningConfig, setReasoningConfig, getAllowedSocialOrigin };
 
 // 猫猫糕右键菜单 / 状态栏托盘菜单（内容一致）
 const SIZE_OPTIONS = [
@@ -451,7 +548,7 @@ function setPetSize(px) {
   mergeConfig({ petSize: px });
   if (petWin && !petWin.isDestroyed()) {
     // 不直接 setSize：渲染进程收到后重新缩放模型，再通过 win:shape 把窗口贴到模型边界
-    petWin.webContents.send('size:changed', px);
+    petView.webContents.send('size:changed', px);
   }
   broadcastToolConfigChanged();
 }
@@ -484,6 +581,7 @@ function buildPetMenu() {
     { type: 'separator' },
     {
       label: isPetVisible() ? '隐藏猫猫糕' : '显示猫猫糕',
+      enabled: !sidebarChat,
       click: togglePetVisibility,
     },
     {
@@ -512,7 +610,7 @@ function buildPetMenu() {
       click: (item) => {
         mergeConfig({ resizeHandle: item.checked });
         if (petWin && !petWin.isDestroyed()) {
-          petWin.webContents.send('resizer:toggle', item.checked);
+          petView.webContents.send('resizer:toggle', item.checked);
         }
       },
     },
@@ -522,7 +620,7 @@ function buildPetMenu() {
       checked: readConfig().dnd === true,
       click: (item) => {
         mergeConfig({ dnd: item.checked });
-        if (petWin && !petWin.isDestroyed()) petWin.webContents.send('config:changed');
+        if (petWin && !petWin.isDestroyed()) petView.webContents.send('config:changed');
       },
     },
     { type: 'separator' },
@@ -567,7 +665,7 @@ function createTray() {
 }
 
 ipcMain.on('tray:icons', (event, payload) => {
-  if (!petWin || petWin.isDestroyed() || event.sender !== petWin.webContents || event.senderFrame !== event.sender.mainFrame) {
+  if (!petWin || petWin.isDestroyed() || event.sender !== petView.webContents || event.senderFrame !== event.sender.mainFrame) {
     return;
   }
   const buffers = payload?.buffers;
@@ -676,7 +774,7 @@ ipcMain.handle('config:set', (_e, patch) => {
   if (patch?.edgeHide === false) edgeHide?.undock();
   syncAppearance(cfg);
   diagMain(`[config] ${JSON.stringify(sanitizeExport(patch))}`);
-  if (petWin && !petWin.isDestroyed()) petWin.webContents.send('config:changed');
+  if (petWin && !petWin.isDestroyed()) petView.webContents.send('config:changed');
 });
 
 ipcMain.handle('app:version', () => app.getVersion());
@@ -693,7 +791,7 @@ ipcMain.handle('meow:pick-file', async () => {
   const destName = 'custom-meow' + path.extname(r.filePaths[0]);
   fs.copyFileSync(r.filePaths[0], path.join(app.getPath('userData'), destName));
   const cfg = mergeConfig({ meow: 'custom', customMeowFile: destName });
-  if (petWin && !petWin.isDestroyed()) petWin.webContents.send('prefs:changed', cfg);
+  if (petWin && !petWin.isDestroyed()) petView.webContents.send('prefs:changed', cfg);
   return destName;
 });
 
@@ -701,7 +799,7 @@ ipcMain.handle('meow:pick-file', async () => {
 ipcMain.on('win:resize', (_e, { px, save }) => {
   if (!petWin || petWin.isDestroyed()) return;
   // 不直接 setSize：窗口边界由渲染进程 win:shape 贴着模型驱动
-  petWin.webContents.send('size:changed', px);
+  petView.webContents.send('size:changed', px);
   if (save) mergeConfig({ petSize: px });
 });
 
@@ -833,7 +931,7 @@ ipcMain.handle('diag:export', async (e) => {
 // 使用与 Chromium 视口一致的内容坐标系（getContentBounds/setContentSize）。
 // 位置修正用 setPosition 加「内容位移差」——同一坐标系内的差值，边框项自动抵消。
 ipcMain.handle('win:shape', (_e, r) => {
-  if (!petWin || petWin.isDestroyed()) return null;
+  if (sidebarChat || !petWin || petWin.isDestroyed()) return null;
   if (!r || !isFinite(r.w + r.h)) return null;
   const w = Math.min(900, Math.max(50, Math.round(r.w)));
   const h = Math.min(900, Math.max(50, Math.round(r.h)));
@@ -871,13 +969,14 @@ ipcMain.on('mouse:ignore', (_e, ignore) => {
 });
 
 ipcMain.on('bubble:show', (event, payload) => {
-  if (!petWin || petWin.isDestroyed() || event.sender !== petWin.webContents) return;
-  if (isMinimizedToTray() || edgeHide?.tucked) return;
-  bubbleWin?.show(payload);
+  if (!petWin || petWin.isDestroyed() || event.sender !== petView.webContents || isMinimizedToTray()) return;
+  if (sidebarChat) sidebarChat.webContents.send('dsh:pet-bubble', payload);
+  else if (!edgeHide?.tucked) bubbleWin?.show(payload);
 });
 
 ipcMain.on('bubble:hide', (event) => {
-  if (!petWin || petWin.isDestroyed() || event.sender !== petWin.webContents) return;
+  if (!petWin || petWin.isDestroyed() || event.sender !== petView.webContents) return;
+  sidebarChat?.webContents.send('dsh:pet-bubble', null);
   bubbleWin?.hide();
 });
 
@@ -892,7 +991,7 @@ ipcMain.on('edge-tab:mouse-ignore', (event, ignore) => {
 });
 
 ipcMain.on('win:gesture-hold', (event, active) => {
-  if (!petWin || petWin.isDestroyed() || event.sender !== petWin.webContents) return;
+  if (!petWin || petWin.isDestroyed() || event.sender !== petView.webContents) return;
   edgeHide?.setHold('rotate', Boolean(active));
 });
 
@@ -902,7 +1001,7 @@ ipcMain.on('prefs:set', (_e, prefs) => {
   diagMain(`[prefs] ${JSON.stringify(sanitizeExport(prefs))}`);
   applyPrefs(cfg);
   // 通知宠物窗口偏好变了（如流光颜色）
-  if (petWin && !petWin.isDestroyed()) petWin.webContents.send('prefs:changed', cfg);
+  if (petWin && !petWin.isDestroyed()) petView.webContents.send('prefs:changed', cfg);
 });
 
 // IPC：提示条被用户关闭，不再打扰
@@ -915,20 +1014,22 @@ ipcMain.on('debug:toggle-pet', () => {
 
 // IPC：登录页登录成功后把 session 转发给宠物窗口
 ipcMain.on('session:updated', (_e, session) => {
-  if (petWin && !petWin.isDestroyed()) petWin.webContents.send('session:updated', session);
+  if (petWin && !petWin.isDestroyed()) petView.webContents.send('session:updated', session);
 });
 
 // IPC：动作设置页的「预览」→ 转发给宠物窗口立即做一次该动作
 ipcMain.on('anim:preview', (_e, name) => {
   if (typeof name !== 'string' || !/^[a-z0-9-]{1,32}$/i.test(name)) return;
-  if (petWin && !petWin.isDestroyed()) petWin.webContents.send('anim:preview', name);
+  if (!petWinReady || isMinimizedToTray() || !isPetVisible()) return;
+  if (!sidebarChat) edgeHide?.revealFor(3600);
+  petView.webContents.send('anim:preview', name);
 });
 
 // IPC：选择器换了猫猫糕形象 → 存配置并通知宠物窗口
 ipcMain.on('cake:selected', (_e, id) => {
   const cfg = mergeConfig({ cake: id });
   syncAppearance(cfg);
-  if (petWin && !petWin.isDestroyed()) petWin.webContents.send('cake:changed', id);
+  if (petWin && !petWin.isDestroyed()) petView.webContents.send('cake:changed', id);
 });
 
 // IPC：手动拖拽移动窗口（interact.js 区分点击和拖动）。
@@ -938,7 +1039,7 @@ ipcMain.on('cake:selected', (_e, id) => {
 let dragOrigin = null;
 let dragLogN = 0;      // drag-move 节流日志计数
 ipcMain.on('win:drag-begin', () => {
-  if (!petWin || petWin.isDestroyed()) return;
+  if (sidebarChat || !petWin || petWin.isDestroyed()) return;
   edgeHide?.setHold('drag', true);
   const { screen } = require('electron');
   const c = screen.getCursorScreenPoint();
@@ -1003,7 +1104,7 @@ ipcMain.on('win:drag-end', () => {
 // IPC：拖角拉伸同理——位移量由主进程从光标算，渲染进程不跨进程传坐标
 let resizeOrigin = null; // { cx, size, lastPx }
 ipcMain.on('win:resize-begin', () => {
-  if (!petWin || petWin.isDestroyed()) return;
+  if (sidebarChat || !petWin || petWin.isDestroyed()) return;
   edgeHide?.setHold('resize', true);
   const { screen } = require('electron');
   resizeOrigin = { cx: screen.getCursorScreenPoint().x, size: readConfig().petSize || 320, lastPx: null };
@@ -1017,7 +1118,7 @@ ipcMain.on('win:resize-move', () => {
   const px = Math.min(600, Math.max(80, resizeOrigin.size + Math.round(cx - resizeOrigin.cx)));
   dlog(`[resize-move] cursorX=${cx} originX=${resizeOrigin.cx} size0=${resizeOrigin.size} px=${px}`);
   resizeOrigin.lastPx = px;
-  petWin.webContents.send('size:changed', px);
+  petView.webContents.send('size:changed', px);
 });
 ipcMain.on('win:resize-end', () => {
   edgeHide?.setHold('resize', false);
@@ -1034,8 +1135,8 @@ const { protocol } = require('electron');
 const { pathToFileURL } = require('url');
 protocol.registerSchemesAsPrivileged([
   { scheme: 'meow', privileges: { stream: true } },
-  // cake:// 要给渲染进程 fetch() 加载 3D 模型用，需 standard + supportFetchAPI
-  { scheme: 'cake', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+  // Electron 45 also requires corsEnabled for file:// → cake:// model requests.
+  { scheme: 'cake', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   // dsh-media:// 给对话前端 <video> 播放当前会话工作区内的本地视频用（支持 Range 流式拖动）
   { scheme: 'dsh-media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
@@ -1051,13 +1152,23 @@ app.whenReady().then(() => {
 
   // 自定义协议：让渲染进程能 fetch 到 renderer/models 里的 glTF 模型
   //（file:// 下 fetch 本地文件被拦；GLTFLoader 走 cake://models/cake01.glb）
-  protocol.handle('cake', (request) => {
-    // host 段 'models' 仅为路径美观；允许 models/ 下的子目录（anims/ 等），拒绝目录穿越
-    const rel = decodeURIComponent(request.url.slice('cake://'.length)).replace(/^models\/?/, '');
+  protocol.handle('cake', async (request) => {
+    const resource = new URL(request.url);
+    const origin = request.headers.get('origin');
+    if (resource.host !== 'models' || (origin && origin !== 'file://' && origin !== 'null')) {
+      return new Response('forbidden', { status: 403 });
+    }
+    const rel = decodeURIComponent(resource.pathname.slice(1));
     const base = path.join(__dirname, 'renderer', 'models');
     const p = path.normalize(path.join(base, rel));
     if (!p.startsWith(base + path.sep)) return new Response('forbidden', { status: 403 });
-    return net.fetch(pathToFileURL(p).toString());
+    const headers = { 'Access-Control-Allow-Origin': origin || 'file://' };
+    try {
+      const response = await net.fetch(pathToFileURL(p).toString());
+      return new Response(response.body, { status: response.status, headers: { ...Object.fromEntries(response.headers), ...headers } });
+    } catch {
+      return new Response(null, { status: 404, headers });
+    }
   });
 
   // 桌宠不占用 Dock 栏图标，改用顶部状态栏托盘
@@ -1068,7 +1179,7 @@ app.whenReady().then(() => {
   if (process.env.OPEN_SETTINGS) openSettings(); // 调试钩子：启动即开设置页
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createPetWindow();
+    if (BaseWindow.getAllWindows().length === 0) createPetWindow();
   });
 });
 

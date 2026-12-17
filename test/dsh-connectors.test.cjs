@@ -198,7 +198,7 @@ test('actual DSH profile loads selected skills and routes a confirmed tool throu
       patchFiles: ${JSON.stringify(patchFiles)}, args: ['test'] });
     try {
       const tools = profile.ctx.get('tools');
-      const names = tools.definitions().map(tool => tool.name);
+      const names = tools.getAll().map(tool => tool.name);
       const skills = (await profile.ctx.get('skills').list()).map(skill => skill.name);
       const results = [];
       for (const identifier of ['denied', 'approved']) {
@@ -225,6 +225,7 @@ test('actual DSH profile loads selected skills and routes a confirmed tool throu
   assert.equal(payload.requests.filter(method => method === 'tools/call').length, 1);
   assert.match(JSON.stringify(result.results[1]), /task-list/);
   assert.ok(result.skills.includes('local-performance') && result.skills.includes('resume-context'));
+  assert.ok(result.skills.includes('academic-research'));
   assert.match(JSON.stringify(result.results[2]), /fixture:storage/);
   assert.match(JSON.stringify(result.results[3]), /ramGiB/);
   skills.update({ action: 'remove', name: 'fixture-skill' });

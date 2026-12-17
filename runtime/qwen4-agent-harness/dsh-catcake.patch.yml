@@ -9,6 +9,48 @@
     - id: user-questions-bridge
       name: ./user-questions-bridge.mjs
 
+    # Only the foreground desktop chat host supplies this capability. The
+    # non-PTC headless agent gets the official, isolated cua_run_code runtime.
+    - id: computer-use
+      name: '@deepseek-ai/dsh-computer-use'
+      disabled: !!js process.env.CATCAKE_DESKTOP_CUA !== '1'
+
+    - id: cua-windows
+      # Same @deepseek-ai/dsh-cua-windows provider; optional local helperPath.
+      name: ./catcake-cua-windows.mjs
+      disabled: !!js process.env.CATCAKE_DESKTOP_CUA !== '1'
+      config:
+        agentPreset: ptc
+        offerSkill: true
+        blockSystemInput: false
+        requireSystemInputApproval: true
+        allowedApps: []
+
+    - id: desktop-shared-texture
+      name: ./node_modules/catcake-cua-win32-x64/host.mjs
+      disabled: !!js process.env.CATCAKE_DESKTOP_CUA !== '1' || process.env.CATCAKE_DSH_CAST !== '1'
+
+    - id: frame-forwarding
+      name: '@deepseek-ai/dsh-frame-forwarding'
+      disabled: !!js process.env.CATCAKE_DESKTOP_CUA !== '1' || process.env.CATCAKE_DSH_CAST !== '1'
+
+    - id: app-cast
+      name: ./node_modules/catcake-cua-win32-x64/dsh-app-cast/lib/index.js
+      disabled: !!js process.env.CATCAKE_DESKTOP_CUA !== '1' || process.env.CATCAKE_DSH_CAST !== '1'
+
+    - id: cua-animations
+      name: ./node_modules/catcake-cua-win32-x64/dsh-cua-animations/lib/index.js
+      disabled: !!js process.env.CATCAKE_DESKTOP_CUA !== '1' || process.env.CATCAKE_DSH_ANIMATOR !== '1'
+
+    - id: catcake-cua
+      name: ./catcake-cua.mjs
+      disabled: !!js process.env.CATCAKE_DESKTOP_CUA !== '1'
+
+    # Separate opt-in MCP tool, not a CUA provider or automatic fallback.
+    - id: mcp-slipwing
+      name: ./slipwing/desktop.mjs
+      disabled: true
+
     - id: tool-ask-user
       name: '@deepseek-ai/dsh-tool-ask-user'
 

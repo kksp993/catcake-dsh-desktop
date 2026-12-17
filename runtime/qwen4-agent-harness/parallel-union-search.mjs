@@ -3,7 +3,7 @@ import { ToolArgsError, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools';
 import schema from '@deepseek-ai/schemastery';
 import * as union from 'dsh-union-search';
 import {
-  PUBLIC_INDEX, limitConcurrentSearches, normalizeSource, searchPublicIndex, waitUntilAbortedOrSettled,
+  PUBLIC_INDEX, PUBLIC_SEARCH_SCOPE, limitConcurrentSearches, normalizeSource, searchPublicIndex, waitUntilAbortedOrSettled,
 } from './parallel-web-search.mjs';
 
 export { inject, name } from 'dsh-union-search';
@@ -98,13 +98,13 @@ function selectEngines(args, config) {
   return union.dedupeSameBilling(enabled).kept;
 }
 
-function createPublicBatch(config, query, limit) {
+function createPublicBatch(config, query, limit, proxyFollow = union.getActiveFollow()) {
   const settings = {};
   for (const key of ['lang', 'region', 'safeSearch', 'bingMarket', 'httpsProxy', 'engineEgress']) {
     settings[key] = readSetting(config[key]);
   }
   const worker = new Worker(new URL('./public-search-worker.mjs', import.meta.url), {
-    workerData: { query, limit, settings, proxyFollow: union.getActiveFollow() },
+    workerData: { query, limit, settings, proxyFollow },
     env: {}, execArgv: [],
   });
   const pending = new Map();
@@ -116,12 +116,14 @@ function createPublicBatch(config, query, limit) {
   }
   worker.once('error', stop);
   worker.once('exit', stop);
-  worker.on('message', ({ engine, sources, failed }) => {
+  worker.on('message', ({ engine, sources, failureClass, rateLimited }) => {
     const request = pending.get(engine);
     if (!request) return;
     pending.delete(engine);
-    if (failed) request.reject(new Error('Public engine failed'));
-    else request.resolve({ sources });
+    if (failureClass) {
+      union.applyFailureCooldown(engine, failureClass, rateLimited);
+      request.reject(new Error('Public engine failed'));
+    } else request.resolve({ sources, truncated: false });
   });
   return {
     execute({ engines: [engine] }) {
@@ -132,6 +134,26 @@ function createPublicBatch(config, query, limit) {
       return request.promise;
     },
     close: () => worker.terminate(),
+  };
+}
+
+// Keep DSH's provider selection. Only explicit, keyless web_search requests
+// share a disposable worker; Union still owns all other requests and credentials.
+export function adaptSearchProvider(provider, config, openPublicBatch = createPublicBatch) {
+  return {
+    ...provider,
+    async search(request, signal) {
+      const scope = request?.[PUBLIC_SEARCH_SCOPE];
+      if (!scope || !PUBLIC_ENGINES.has(request.engine)) return provider.search(request, signal);
+      signal.throwIfAborted();
+      const { engine, query, maxResults } = request;
+      if (union.normalizeDisabledEngines(readSetting(config.disabledEngines)).includes(engine)) {
+        throw new Error('All search engines are disabled for this request');
+      }
+      if (union.isCoolingDown(engine)) throw new Error('Public engine cooling down');
+      scope.publicBatch ??= openPublicBatch(config, query, maxResults);
+      return scope.publicBatch.execute({ engines: [engine] }, { signal });
+    },
   };
 }
 
@@ -159,8 +181,7 @@ export function createSearchAdapter(config, {
   timeoutMs = 8000, graceMs = 1500, maxConcurrent = 16, openPublicBatch = createPublicBatch,
   searchIndex = searchPublicIndex,
 } = {}) {
-  // Union 0.41.3 does not forward exec.signal to every transport. Keep the slot
-  // until the actual request settles, even when the caller has stopped waiting.
+  // Keep the slot until the transport settles, even when it ignores cancellation.
   const schedule = limitConcurrentSearches(maxConcurrent);
   function dispatch(search, signal) {
     return waitUntilAbortedOrSettled(schedule(search, signal), signal);
@@ -306,8 +327,19 @@ export function createSearchAdapter(config, {
 // Decorate only this plugin's registrations, never the global DSH registry or
 // third-party tools with matching names. Cordis still owns all disposers.
 export function apply(context, config) {
-  const adaptTool = createSearchAdapter(config);
+  function openPublicBatch(settings, query, limit) {
+    const descriptors = context.get('settings')?.describe?.({ redactSecrets: true });
+    const proxyFollow = union.readFollowState({ httpsProxy: readSetting(settings.httpsProxy) }, descriptors);
+    return createPublicBatch(settings, query, limit, proxyFollow);
+  }
+  const adaptTool = createSearchAdapter(config, { openPublicBatch });
+  const web = Object.create(context.web, {
+    registerSearchProvider: { value(provider) {
+      return context.web.registerSearchProvider(adaptSearchProvider(provider, config, openPublicBatch));
+    } },
+  });
   const localContext = Object.create(context, {
+    web: { value: web },
     inject: { value(services, callback, ...options) {
       if (!Array.isArray(services) || !services.includes('tools')) return context.inject(services, callback, ...options);
       return context.inject(services, scope => {

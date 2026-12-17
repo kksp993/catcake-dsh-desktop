@@ -1313,8 +1313,6 @@ function compileDshOverlayEntries(config, { contextWindowOverride, reasoningEffo
     };
     if (group.hasActiveModel && active.model.thinking) {
       providerEntry.reasoning = activeReasoningEffort;
-    } else if (group.hasActiveModel && !active.model.thinking) {
-      providerEntry.reasoning = 'off';
     }
     providersDict[dshProviderKey] = providerEntry;
   }
@@ -1331,7 +1329,8 @@ function compileDshOverlayEntries(config, { contextWindowOverride, reasoningEffo
       config: {
         provider: activeDshProviderKey,
         model: active.apiModel,
-        reasoningEffort: active.model.thinking ? activeReasoningEffort : 'off',
+        // DSH 0.3 rejects every explicit effort (including 'off') for non-reasoning models.
+        ...(active.model.thinking ? { reasoningEffort: activeReasoningEffort } : {}),
       },
     },
     {

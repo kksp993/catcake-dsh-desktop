@@ -69,6 +69,9 @@ export function limitConcurrentSearches(maxConcurrent) {
 // Share a small request budget across web, platform and multi-engine searches.
 // Unlike the credential-aware `exa` provider, this call never uses a saved key.
 export const PUBLIC_INDEX = 'exa-public';
+// DSH forwards requests to the selected provider. Only our Union adapter uses
+// this local scope; it is not part of the tool input or serialized requests.
+export const PUBLIC_SEARCH_SCOPE = Symbol.for('catcake.public-search-scope');
 const schedulePublicIndex = limitConcurrentSearches(4);
 
 export function searchPublicIndex(query, limit, signal) {
@@ -167,7 +170,10 @@ export function createParallelSearch(searchProvider, {
     const started = performance.now();
     const elapsed = () => Math.round(performance.now() - started);
     try {
-      const attempt = schedule(() => searchProvider({ query, maxResults: effectiveResults, engine, allowFallback: false }, signal), signal);
+      const attempt = schedule(() => searchProvider({
+        query, maxResults: effectiveResults, engine, allowFallback: false,
+        [PUBLIC_SEARCH_SCOPE]: search.scope,
+      }, signal), signal);
       const outcome = await waitUntilAbortedOrSettled(attempt, signal);
       const sources = (outcome?.sources ?? []).map(normalizeSource).filter(Boolean).slice(0, effectiveResults)
         .map(source => ({ ...source, match: scoreMatch(terms, source) }));
@@ -192,19 +198,23 @@ export function createParallelSearch(searchProvider, {
     const batchSignal = AbortSignal.any([signal, AbortSignal.timeout(effectiveTimeoutMs)]);
     const searches = queries.map((query) => {
       const remaining = new AbortController();
-      return { query, terms: extractTerms(query), remaining, signal: AbortSignal.any([batchSignal, remaining.signal]), attempts: [] };
+      return { query, terms: extractTerms(query), remaining, signal: AbortSignal.any([batchSignal, remaining.signal]), attempts: [], scope: {} };
     });
     // Give each query a first attempt before filling the remaining slots with backups.
     for (const engine of enabledEngines) {
       for (const search of searches) search.attempts.push(searchEngine(search, engine));
     }
     const results = await Promise.all(searches.map(async search => {
-      const attempts = await Promise.all(search.attempts);
-      clearTimeout(search.timer);
-      const ranked = rankSources(attempts);
-      const weak = ranked.length > 0 && ranked.every(source => source.match < 0.25);
-      // Keep two leads for a weak query without filling the model's context with noise.
-      return { query: search.query, attempts, weak, sources: weak ? ranked.slice(0, 2) : ranked };
+      try {
+        const attempts = await Promise.all(search.attempts);
+        const ranked = rankSources(attempts);
+        const weak = ranked.length > 0 && ranked.every(source => source.match < 0.25);
+        // Keep two leads for a weak query without filling the model's context with noise.
+        return { query: search.query, attempts, weak, sources: weak ? ranked.slice(0, 2) : ranked };
+      } finally {
+        clearTimeout(search.timer);
+        await search.scope.publicBatch?.close();
+      }
     }));
     signal.throwIfAborted();
 

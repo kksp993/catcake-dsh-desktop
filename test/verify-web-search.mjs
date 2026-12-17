@@ -9,18 +9,18 @@ import { augmentToolPath, resolveProxyEnvironment } from '../catcake/desktop/dsh
 import { readSearchSummary } from '../catcake/desktop/dsh-search-summary.cjs';
 
 const harness = fileURLToPath(new URL('../runtime/qwen4-agent-harness/', import.meta.url));
-Object.assign(process.env, augmentToolPath(resolveProxyEnvironment()), {
-  DSH_HOME: join(harness, 'dsh-home'), DSH_PROJECT_ROOT: harness, DSH_TELEMETRY_DISABLED: '1',
-  DSH_WORK_PYTHON: 'python', QWEN4_LOCAL_API_KEY: 'local-only',
-});
-if (process.env.NODE_USE_ENV_PROXY === '1') setGlobalProxyFromEnv();
-const { runProfile } = await import('../runtime/qwen4-agent-harness/node_modules/@deepseek-ai/dsh/lib/profile-boot.js');
-const { loadLayeredEnv } = await import('../runtime/qwen4-agent-harness/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js');
 const originalDirectory = process.cwd();
 const directory = mkdtempSync(join(tmpdir(), 'catcake-search-check-'));
 let profile;
 try {
+  Object.assign(process.env, augmentToolPath(resolveProxyEnvironment()), {
+    DSH_HOME: join(directory, 'home'), DSH_PROJECT_ROOT: harness, DSH_TELEMETRY_DISABLED: '1',
+    DSH_WORK_PYTHON: 'python', QWEN4_LOCAL_API_KEY: 'local-only',
+  });
+  if (process.env.NODE_USE_ENV_PROXY === '1') setGlobalProxyFromEnv();
   process.chdir(directory);
+  const { runProfile } = await import('../runtime/qwen4-agent-harness/node_modules/@deepseek-ai/dsh/lib/profile-boot.js');
+  const { loadLayeredEnv } = await import('../runtime/qwen4-agent-harness/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js');
   const patch = join(directory, 'isolate.yml');
   const disabled = ['headless-runner', 'mcp-documents', 'mcp-media', 'mcp-community', 'mcp-browser'];
   writeFileSync(patch, JSON.stringify(disabled.map(id => ({ id, disabled: true }))));
@@ -30,11 +30,12 @@ try {
   });
   const web = profile.ctx.get('web');
   const providers = web.listProviders();
-  for (const capability of ['search', 'fetch']) {
+  for (const [capability, expected] of Object.entries({ search: 'ddg', fetch: 'http' })) {
     const selected = web.config[`${capability}Provider`].get();
     const registered = providers[capability].map(entry => entry.id);
     console.log(capability, { selected, registered });
     assert.ok(registered.includes(selected), `Missing ${capability} provider: ${selected}`);
+    assert.equal(selected, expected);
   }
   if (process.argv.includes('--platforms')) {
     const tools = profile.ctx.get('tools');
@@ -84,13 +85,21 @@ try {
     const tools = profile.ctx.get('tools');
     const execution = { signal: AbortSignal.timeout(12000) };
     const queries = ['Python', 'Python 入门教程', 'Python 数据分析'];
-    const [output, platform] = await Promise.all([
+    const [output, platform, page] = await Promise.all([
       tools.get('web_search').execute({ queries }, execution),
       tools.get('platform_search').execute({ platform: 'bilibili', query: 'Python 入门教程' }, execution)
         .catch(() => null),
+      web.fetch({ url: 'https://example.com/' }, execution.signal),
     ]);
     const summary = readSearchSummary(output);
     console.log(JSON.stringify(summary));
+    console.log('DSH HTTP:', page.statusCode, page.body.kind);
+    assert.equal(page.statusCode, 200);
+    assert.match(page.body.content, /Example Domain/i);
+    for (const engine of ['bing', 'ddg']) {
+      assert.ok(summary?.queries.some(query => query.attempts.some(attempt =>
+        attempt.engine === engine && attempt.status !== 'unavailable')), `${engine} unavailable`);
+    }
     console.log('Bilibili:', platform?.sources?.length ?? 'unavailable');
     const related = /Python|数据分析/i;
     const webTitles = output.split('\n').filter(line => line.startsWith('- [Q') && related.test(line));

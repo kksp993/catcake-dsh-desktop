@@ -11,7 +11,7 @@
 
 ### 1.1 准备工具和源码
 
-安装 [Git for Windows](https://git-scm.com/downloads/win)、[Node.js](https://nodejs.org/)（建议 x64 24.17.0 或更新的兼容 24.x，含 npm）和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。用 uv 管理 Python 3.12。浏览器工具使用 Microsoft Edge。安装后新开 PowerShell：
+安装 [Git for Windows](https://git-scm.com/downloads/win)、[Node.js](https://nodejs.org/)（建议 x64 24.24.0，含 npm；DSH 要求 `^24.22.3 || >=26.13.1`）和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。用 uv 管理 Python 3.12。浏览器工具使用 Microsoft Edge。安装后新开 PowerShell：
 
 ```powershell
 git --version
@@ -36,10 +36,18 @@ Test-Path .\Start-CatCake-DSH.cmd
 
 ```powershell
 npm.cmd --prefix .\catcake\desktop ci --include=dev
-npm.cmd --prefix .\runtime\qwen4-agent-harness ci
+npm.cmd --prefix .\runtime\qwen4-agent-harness ci --omit=dev --include=optional
 ```
 
-两个目录各有独立的 `package-lock.json`。桌面端的 Electron 是开发依赖，跳过它会导致源码启动失败。第二条安装 `@deepseek-ai/dsh@0.2.2-rc.5`、搜索和浏览器 MCP 等。不要只在根目录运行一次 `npm install`，也不需要全局安装 DSH。
+两个目录各有独立的 `package-lock.json`。第一条安装源码启动所需的 Electron 开发依赖。第二条安装 DSH、搜索和浏览器 MCP 等，无需全局安装 DSH。项目将 `@deepseek-ai/dsh`、`@deepseek-ai/dsh-app-boot`、`@deepseek-ai/dsh-tools` 三个直接依赖固定为 `0.3.0-rc.3`，`@deepseek-ai/dsh-llm` 为间接依赖。本次核对时，npm `latest` 和 `next`、Windows stable 与 GitHub 标签均指向该版本。
+
+Windows x64 上，桌面端和 `dsh.cmd` 默认优先使用随 harness 安装的 `node-win-x64`，不修改系统 Node。若可选包未安装，需保证 PATH 中的 Node 满足上述要求。使用旧版系统 Node 执行 npm 时可能提示 `EBADENGINE`；如安装失败，请更新系统 Node 后重试。可用下面的命令核对项目运行时，预期分别为 `v24.24.0` 和 `0.3.0-rc.3`：
+
+```powershell
+$modules = '.\runtime\qwen4-agent-harness\node_modules'
+& "$modules\node-win-x64\bin\node.exe" --version
+& "$modules\node-win-x64\bin\node.exe" "$modules\@deepseek-ai\dsh\lib\bin.js" --version
+```
 
 ```powershell
 if (!(Test-Path .\catcake\desktop\node_modules\electron\dist\electron.exe)) {
@@ -50,6 +58,62 @@ Test-Path .\runtime\qwen4-agent-harness\node_modules\@deepseek-ai\dsh\lib\bin.js
 ```
 
 两项都应为 `True`。如果 Electron 的 npm 包存在但安装脚本失败，先检查软件源、代理和下载权限，不要从未知网站单独下载可执行文件。
+
+**猫糕内的电脑操控（Windows x64）**：普通桌面对话默认启用 `cua-windows`，沿用当前聊天窗口、会话和已选模型。无需另装或启动 DSH Desktop，也无需准备安装包、SDK 或自行构建。
+
+源码随附 `runtime/qwen4-agent-harness/catcake-cua-win32-x64-0.3.0-rc.3.tgz`。在 harness 中执行 `npm ci --include=optional` 会按锁文件校验该包，自动安装到 `node_modules/catcake-cua-win32-x64/`。本节安装命令加了 `--omit=dev`，可跳过 7zip、esbuild 等构建工具。
+
+同一安装命令还会校验并安装 `catcake-uia-win32-x64-0.3.0-rc.3.tgz`。这是猫糕从同版 DSH 源码构建的 Windows 辅助程序，不是官方签名二进制。通过官方 `helperPath` 接入，针对 Chromium 文档在单次读取内批量获取控件，不跨请求复用旧树。缺包、版本不符或启动前设置 `CATCAKE_CUA_BATCH_READS=0` 时使用原版。批量预取可能超过返回的节点数，特别大的文档可对照原版测试。
+
+实测中，官方虚拟指针进程在项目目录中启动，猫糕的 Electron 聊天窗口显示了 `app-cast` 实时视频帧。预览需要可用的 GPU，仅显示当前会话获准访问的窗口，可拖动、缩放或关闭，不会自动向模型发送视频。隐藏聊天窗口、切换会话或任务结束时，预览停止。即使缺少组件或 GPU 不可用，基础电脑操控仍可使用。
+
+非桌面入口、QQ 私密查询和 H3 专项任务均不启用 CUA。「设置 → 电脑操控」中的开关下一轮生效，不替你授权。要立即中断任务，点聊天中的「停止」。
+
+想继续使用自己的鼠标：保持「Windows 应用」开启，关闭「允许申请系统鼠标和键盘」。DSH 仍可使用窗口消息、UI Automation 控件操作和按需截图。Windows 下的 `typeText`、`paste` 和 `scroll` 可能隐式使用系统输入，`catcake-cua.mjs` 仍在 DSH 派发前补查权限；上游统一授权后可删除这段适配。窗口消息并非所有软件都响应，应用启动、弹窗或激活仍可能改变焦点。
+
+内嵌聊天的进度显示「点击」只表示已提交请求，需回读控件状态或查看新截图，才能确认操作结果。OpenCLI 站点检索和隔离 Edge 都不提供对已登录浏览器的完整控制；文档 MCP 处理文件，不是 Office 加载项。这些工具不会安装 ChatGPT 扩展。
+
+模型可以查找应用；启动、读取、截图或控制未授权应用时，需在桌面确认。应用授权只给当前 DSH 会话，续聊或重启可能沿用，关闭工具不会撤销已有授权；需要重新询问时请新建对话。每轮需要使用系统鼠标或键盘时，都须另行确认。工具结果和截图可能进入 DSH 会话记录并发给所选模型；处理隐私内容时请用可信的本地模型。截图需要模型支持图片输入。
+
+首次可用无敏感内容的测试应用试用，例如「用电脑操作打开计算器，算出 27 × 36，读取显示结果后停止」。确认框默认拒绝，请核对应用和模型后再允许。自动化验收见 [Windows CUA 测试](test/README.md#windows-cua)。
+
+**可选：Slipwing 后台工具（Windows x64，默认关闭）**。在仓库根目录执行以下命令，按独立锁文件安装 `0.5.1`，不改变 DSH 的依赖。请保留 `--ignore-scripts`，避免给其他 Agent 安装技能；无需全局安装或执行 `slipwing setup`。
+
+```powershell
+npm.cmd ci --prefix runtime/qwen4-agent-harness/slipwing --ignore-scripts --no-audit --no-fund
+```
+
+重新打开「模型与设置 → 电脑操控 → 独立工具」，开启 Slipwing，下一轮普通桌面对话生效。它使用 DSH 官方 MCP 客户端，独立于 Windows 应用开关，不是 CUA 的自动回退。可先要求「只读取 Slipwing 的使用指南，不执行脚本」。运行脚本会逐次弹窗，**脚本具有本机 Node.js 权限，不受 DSH 应用授权或键鼠开关约束**；看不懂或不信任时请拒绝。版本、开放范围、已知问题和复测步骤见 [电脑操控维护记录](runtime/qwen4-agent-harness/COMPUTER-USE.md)。
+
+<a id="build-cua"></a>
+<details>
+<summary>仅维护者：升级 DSH 或修改 <code>dsh-chat-preload.cjs</code> 后重建 CUA 包</summary>
+
+`0.3.0-rc.3` 的构建输入：
+
+- [官方 Windows x64 签名安装包](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.3.0-rc.3-win-x64.exe)。
+- [官方源码仓库](https://github.com/deepseek-ai/deepseek-harness)中标签 `dsh-v0.3.0-rc.3` 的干净检出（提交 `181d6850adc0aee018af2e4d66def7f42f23e3be`）。
+
+在仓库根目录执行。`build:cua` 离线比对安装包的 SHA-512 和源码提交，生成 harness 下的 `.tgz`，不运行安装器。最后一条命令同步锁文件；升级时请替换版本号。
+
+```powershell
+npm.cmd --prefix runtime/qwen4-agent-harness ci --include=dev --include=optional
+$installer = Read-Host '输入安装包文件的绝对路径'
+$source = Read-Host '输入同版 DSH 源码根目录的绝对路径'
+npm.cmd --prefix runtime/qwen4-agent-harness run build:cua -- "$installer" "$source"
+npm --prefix runtime/qwen4-agent-harness install --save-optional --include=optional ./runtime/qwen4-agent-harness/catcake-cua-win32-x64-0.3.0-rc.3.tgz
+```
+
+升级 DSH 或修改 `ControlViewNavigation.cs` 后另行重建 UIA 包。需要 Windows x64、.NET 10 SDK 和 NuGet。`build:uia` 导出指定提交，在临时目录通过 `cua-uia.targets` 绑定控件导航，使用修复版 `System.Text.Json` 11.0.1 并校验依赖图。升级前核对新的 `Accessibility.cs`、依赖锁和编译绑定；上游原生支持批量导航后可移除这个包和适配。仅更新投屏界面不用重建 UIA 包。
+
+```powershell
+npm.cmd --prefix runtime/qwen4-agent-harness run build:uia -- "$source"
+npm.cmd --prefix runtime/qwen4-agent-harness install --save-optional --include=optional ./runtime/qwen4-agent-harness/catcake-uia-win32-x64-0.3.0-rc.3.tgz
+```
+
+只发布项目代码（含锁文件）和两个锁定的 `.tgz`。不分发安装包，也不要打包整个本地 harness，其中可能含凭据和会话。
+
+</details>
 
 ### 1.3 安装 Python 工作环境
 
@@ -74,7 +138,7 @@ uv pip check --python $workPython
 第一次可以只打开桌面和聊天，不带 `--manage-model`，避免默认尝试启动本地 Basalt。若已有实例，先通过托盘完全退出；否则会复用旧进程及其环境变量。
 
 ```powershell
-$env:DSH_DESKTOP_NODE = (Get-Command node.exe).Source
+Remove-Item Env:DSH_DESKTOP_NODE -ErrorAction SilentlyContinue # 使用项目默认 Node
 Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
 & .\catcake\desktop\node_modules\electron\dist\electron.exe .\catcake\desktop --chat
 ```
@@ -152,7 +216,15 @@ models/Qwen4-35B-A3B-PLE-Q8_0.gguf
 <a id="tools"></a>
 ## 5. 可选工具与客户端
 
+**科研文献助手。** 在「技能 → 信息调研」中默认启用，无需另装依赖。整理已有题录可直接粘贴内容；检索新论文时需要联网。默认使用 GB/T 7714 数字顺序编码制，需要 `.bib` 时请明确说「生成 BibTeX」。两种格式均不输出 DOI。
+
 **搜索和浏览器。** 默认公开检索包含 Bing、DuckDuckGo 和 Exa 公共索引，查询会联网。浏览器工具使用 Playwright MCP 与隔离的无头 Edge。登录态浏览器连接器是另一项授权。公开索引结果不是实时登录数据。详见[工作扩展](runtime/qwen4-agent-harness/WORK-PLUGINS.md)。
+
+更新后完全退出桌面端再启动，无需删除会话或安装 Web Search Pro。`web` 配置的 `searchProvider: ddg` 指 Union Search 的注册名，`fetchProvider: http` 指 DSH 官方读取器。若自行覆盖过这两个字段，请检查是否仍指向未注册的服务。`web_fetch` 会预检公网地址；`advance_fetch` 使用独立的 15 秒请求时限。同一轮中，读取超时或受限后，换片段或输出长度不会让同一工具重复请求该地址。遇到已识别的安全验证页会提示未取得正文并跳过等待，不会自动切到个人浏览器。
+
+`web_search` 和 `multi_search` 的 Bing、DuckDuckGo、DuckDuckGo Lite、360 公共抓取使用临时 Worker。Union Search 0.41.81 在取消后仍可能重试，因此每条查询在正常结束、提前截断（`cutoff`）、超时或停止时都会回收 Worker，避免拖延 DSH 退出。上游能在取消时终止请求和后续重试后，可移除此适配。无需更改超时设置或重装依赖。
+
+在仓库根目录用兼容版本的 Node 执行 `node test/verify-web-search.mjs`，可在临时 `DSH_HOME` 核对默认提供方注册；加 `--live` 会向外部服务发送公开测试词并读取 example.com，不验证个人配置、登录态或具体站点能否通过验证。
 
 **SearXNG。** 启动器会尝试检查本机 `127.0.0.1:18754/config`，缺失时的警告不阻止聊天。默认检索不要求它。若自行部署，[启动脚本](services/searxng/start-searxng.py) 预期 `services\searxng` 下有 `.searxng-venv`（含 Waitress 和对应 SearXNG 依赖）、`searxng-runtime\searxng-searxng-4101794` 源码和私有 `searxng-settings.yml`。实例名设为 `Local SearXNG`，启用 JSON 搜索格式。以上不随仓库分发。启动成功不代表已进入默认检索路由。
 
@@ -184,7 +256,7 @@ uv pip install --python "$community\Scripts\python.exe" -r .\runtime\qwen4-agent
 <a id="verify"></a>
 ## 6. 分层验收
 
-1. **桌面**：双击猫猫糕能显示聊天；右键设置页显示 v0.1.0。关闭聊天再双击，应回到原会话。
+1. **桌面**：双击桌宠打开聊天；右键设置页显示 v0.1.0。侧栏和桌面是同一只猫猫糕，不能同时出现。聊天显示时只在侧栏互动，桌面和贴边标签都应隐藏；关闭或普通最小化聊天后应恢复桌宠或原贴边位置。再双击应回到原会话。最小化到托盘时两处都不显示。
 2. **模型**：先用无敏感内容的短问题验证回复，再用首页的 CSV 任务核对文件和计算结果。只需要 API 时无需检查本地引擎端口。
 3. **任务**：在工具执行时收起聊天，稍后检查结果。免打扰、隐藏桌宠或最小化到托盘可能抑制完成提醒。「停止」只终止当前任务，不会撤销已完成的操作。
 4. **可选回归**：按 [测试说明](test/README.md) 选择用例。可先运行 `node --test test/mobile-bridge.test.cjs test/parallel-web-search.test.mjs`。真实联网、GPU、账号、手机安装及 QQ 验收不是首次启动步骤。
@@ -196,7 +268,7 @@ uv pip install --python "$community\Scripts\python.exe" -r .\runtime\qwen4-agent
 
 同一发布分支有修订时，先用 `git status --short --branch` 核对分支和本地修改，无需保留的改动也应自行确认。工作区干净且跟踪的确是本项目发布分支时，才用 `git pull --ff-only`。跨版本或使用 ZIP 时建议部署到新目录，按新版本说明重装依赖，确认可用前保留旧目录。不要混用两个版本的虚拟环境，也不要用清理整个仓库的命令更新。
 
-更新后重新执行两个 `npm ci` 和主环境的 `uv pip install`，选装组件按需更新。不必重新下载校验通过且版本相符的模型。回退时先退出新版，再从旧目录启动；不同目录仍可能共用 `%APPDATA%\CatCakeDSH`，配置格式改变时使用对应备份。
+更新后重新执行两个 `npm ci` 和主环境的 `uv pip install`，选装组件按需更新。升级 DSH 后请确认旧实例已从托盘完全退出，再启动猫糕；仅关闭聊天窗口不会重启。无需重新下载校验通过且版本相符的模型。回退时先退出新版，再从旧目录启动；不同目录仍可能共用 `%APPDATA%\CatCakeDSH`，配置格式改变时使用对应备份。
 
 <a id="faq"></a>
 ## 8. 常见问题

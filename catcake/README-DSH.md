@@ -21,7 +21,7 @@ Runtimes, model weights, local profiles, workspaces and credentials are not incl
 ## Start
 
 After [setup](../DEPLOYMENT.md), double-click `Start-CatCake-DSH.cmd` at the
-repository root. The launcher opens the pet and chat. For a custom API, see
+repository root. The launcher opens chat with the pet in its sidebar. For a custom API, see
 [provider setup](../DEPLOYMENT.md#provider). With the default local selection,
 the desktop starts or reuses Basalt.
 Send is available once the server registers Qwen4, even with the model unloaded.
@@ -59,8 +59,9 @@ application profile and released by the OS when the application exits.
   screen edge to tuck it away with a peeking cat-cake tab. Hover or click the
   peeking tab to expand it; move the pointer away to tuck it back. Drag it away
   from the edge to undock, or uncheck the option to disable edge docking.
-- **Task completion**: on success the cake pops out for about three seconds
-  and says “任务做完啦，喵～” without sound or taking focus. Nearby completions
+- **Task completion**: the cake says “任务做完啦，喵～” in the sidebar or on
+  the desktop without sound or taking focus. Only when docked on the desktop
+  does it pop out from the edge for about three seconds. Nearby completions
   share a bubble. Hover to keep it out, or double-click to open chat. Hiding
   the cake, minimizing to tray, disabling bubbles or enabling **免打扰** silences it.
 - Shift + double-click: restore the 3D viewing angle.
@@ -97,10 +98,43 @@ engine at the selected capacity; it does not start another conversation. A
 separately started engine is never restarted by the app: if its context is too
 small, choose a smaller preset or restart that service yourself.
 
+## One pet, two locations
+
+The sidebar pet **is** the desktop pet. They must never appear together. While
+chat is visible, the desktop window, edge tab and desktop bubble stay hidden,
+even on task completion or action preview. Closing or normally minimizing chat
+returns the pet to its previous desktop position or edge dock unless manually
+hidden. Minimizing to the tray hides both locations.
+
+Move the same `WebContentsView` (`renderer/index.html`) between the desktop
+`BaseWindow` and the chat sidebar. Only the framing and bubble placement change.
+Keep one motion runtime, 3D model / 2D fallback, interaction handler, voice and
+phrase settings. Do not add a sidebar image player or a second animation pool.
+
+### Tail actions and expressions
+
+Open **动作设置 → 尾巴与表情** to preview or enable the seven actions. This tab
+shares the click whitelist, so a customized list keeps its previous choices.
+Preview works even when an action is off. The 3D player poses four tail joints;
+both 2D layouts animate a cutout from the selected WebP on the CSS timeline.
+
+The first few clicks favor a question mark or head scratch. Repeated clicks
+favor a double tap toward the pointer or a crescent sweep. Incoming social
+messages can prompt the heart animation. A live `web_search` can trigger the
+radar, followed by a question mark for zero sources or a strict majority of
+weak matches. A tool error or failure of every search attempt can trigger the
+head knock. These reactions respect action switches, cooldowns and user input;
+opening a past conversation does not replay its search reactions.
+
 ## Actual connection
 
 Chat renderer -> narrow Electron IPC -> `dsh-runner.cjs` -> official DSH
 `headless --json` -> configured tools and selected model provider.
+
+The harness pins `@deepseek-ai/dsh`, `@deepseek-ai/dsh-app-boot` and
+`@deepseek-ai/dsh-tools` to `0.3.0-rc.3`. `@deepseek-ai/dsh-llm` is a
+transitive dependency. The [Node.js requirements](../DEPLOYMENT.md#install) are
+unchanged. After upgrading, quit CatCake completely from the tray and relaunch it.
 
 The adapter uses both existing patches (`dsh-qwen4.patch.yml` and
 `dsh-work.patch.yml`), the existing isolated `dsh-home`, and the existing managed
@@ -112,8 +146,9 @@ one active task; managed local tasks share a concurrency limit. The existing CLI
 conversations; CLI tasks do not drive this pet's status. Avoid simultaneous
 heavy CLI/UI tasks on the shared local model.
 
-The pet receives only status and tool names, never full prompts, thinking text,
-tool results or file contents. DSH status drives bubbles and action/glow cues.
+The pet's DSH state contains only `phase`, `busy` and an optional live
+`searchCue` enum. It excludes tool targets, queries, prompts, thinking text,
+tool results and file contents. DSH status drives bubbles and action/glow cues.
 Only `final.reason.kind=completed` AND exit code 0 count as success. For
 local Basalt and Strata, CatCake forwards real DSH assistant text deltas to
 a provisional chat bubble in short batches. Reasoning, tool calls, and final
@@ -124,6 +159,66 @@ reasoning may still precede the first visible answer text.
 The provisional bubble displays plain text; completed replies use the safe
 Markdown renderer rather than executing model-generated HTML. No automatic
 remote image loads, link opening, voice generation or microphone access.
+
+### Computer use (Windows x64)
+
+Computer use runs in the current CatCake chat window and session with the
+selected model and the project's official npm DSH `0.3.0-rc.3`. You don't need
+to install or launch DSH Desktop, provide an installer or SDK, or build CUA.
+Only regular Windows x64 desktop chat enables `cua-windows` by default.
+Non-desktop requests, private QQ queries and H3 video tasks never enable CUA.
+Changes under **设置 → 电脑操控** take effect next turn and grant no permissions.
+
+See the [Windows tool version and upgrade notes](../runtime/qwen4-agent-harness/COMPUTER-USE.md)
+for the pinned DSH and Slipwing releases, the unresolved Zotero measurements,
+and the checks to repeat before removing any local compatibility work.
+
+Windows may give a Start menu shortcut and its running window different IDs.
+CatCake checks DSH's running applications and uses Windows PowerShell to read
+shortcut targets and same-session process metadata, not window contents. A
+unique executable match uses DSH's normal application approval. If a process
+is hidden in the tray or the window disappears, show its existing main window
+and retry. A process alone is not an accessible window. Complete any sign-in
+yourself.
+
+The source includes `runtime/qwen4-agent-harness/catcake-cua-win32-x64-0.3.0-rc.3.tgz`.
+In the harness, `npm ci --omit=dev --include=optional` verifies it against the
+lockfile and installs it in `node_modules/catcake-cua-win32-x64/` without
+the [maintainer build tools](../DEPLOYMENT.md#build-cua).
+
+The same install includes `catcake-uia-win32-x64-0.3.0-rc.3.tgz`. This is a
+CatCake build of the matching DSH Windows helper, not the upstream signed
+binary. The provider's `helperPath` selects it for batched UI Automation
+navigation within Chromium documents. A new request gets a new tree; DSH
+still owns the element IDs, traversal limits, approvals and input. UIA can
+prefetch more nodes than the returned tree, so very large documents can still
+be expensive. Set `CATCAKE_CUA_BATCH_READS=0` before launch for stock DSH.
+
+`读取控件` measures a single native `getState` round trip, including requests
+that end with an error or cancellation. Check the result separately. The total
+tool duration also includes application selection, script waits and any other
+actions, but neither duration measures model prefill.
+
+In testing, the official virtual pointer process started in the project directory,
+and CatCake's Electron chat window displayed live `app-cast` video frames.
+With a working GPU, the preview shows only windows
+approved for the visible session. Drag, resize or close it in chat. It stops
+when you hide chat, switch sessions or finish the task. Video is not sent to
+the model automatically. Basic CUA still works without the package or GPU.
+
+App approvals apply to the current DSH session and can persist when you resume
+it. System mouse or keyboard input requires separate confirmation each turn
+that needs it. Turn off **允许申请系统鼠标和键盘** to block those requests.
+Because `typeText`, `paste` and `scroll` can implicitly use system input on
+Windows, `catcake-cua.mjs` checks permission before DSH dispatches them. This
+check can be removed once upstream covers those actions.
+
+Chat progress shows submitted actions, not their outcome. Read the control
+state or check a fresh screenshot to verify the result. Tool results and
+screenshots may be stored in the DSH session and sent to the selected model.
+Screenshots require image input support. Neither OpenCLI site search nor isolated
+Edge gives full control of a signed-in browser. The document MCP works with
+files, not as an Office add-in.
 
 ## Local video generation with ComfyUI / MiniMax H3 (Windows)
 
@@ -350,8 +445,10 @@ idle and remembers a test code after reloading, run
 Electron process. Both modes check that the port closes and save VRAM and turn
 timings in the test profile's `result.json`. Neither is a throughput benchmark.
 
-Launchers clear `ELECTRON_RUN_AS_NODE` for Electron and pass the real Node path
-via `DSH_DESKTOP_NODE`; do not start DSH using the Electron binary.
+The launcher clears `ELECTRON_RUN_AS_NODE` for Electron. Both the desktop runner
+and tool diagnostics prefer the harness-local `node-win-x64` runtime, then Node
+on PATH. `DSH_DESKTOP_NODE` overrides both with an absolute path to a compatible
+Node executable. Do not point it at Electron.
 
 `test/runner.test.cjs` covers persisted-session restoration, real subprocess event
 parsing, rejection of false success, duplicate-task prevention and cancellation.
