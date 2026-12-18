@@ -169,7 +169,7 @@ function renderProgressMetrics(state, { isLive = false } = {}) {
 
 const elements = Object.fromEntries([
   'brandCake', 'brandName', 'brandSub',
-  'messages', 'questionCard', 'prompt', 'send', 'stop', 'newConversation', 'minimizeToTray', 'restartApp', 'quitApp',
+  'messages', 'questionCard', 'prompt', 'send', 'stop', 'newConversation', 'hideChatWindow', 'restartApp', 'quitApp',
   'sidebarPetBtn', 'sidebarPetStage', 'sidebarPetSpeech', 'sidebarPetCaption',
   'historyTitle', 'historyCount', 'historyList', 'attachments', 'attachFiles',
   'phase', 'session', 'workspace', 'liveThinking', 'preview', 'error', 'composer', 'progressTitle',
@@ -188,7 +188,7 @@ const elements = Object.fromEntries([
   'modelIdleUnloadMinutes', 'compactionRatio', 'compactionRatioHint',
   'backgroundRunBanner', 'backgroundRunText', 'returnToRunning', 'stopBackgroundRun',
   'quotedReferences', 'quotedSnippets', 'selectionQuotePopover', 'selectionAskCatcakeBtn', 'selectionCopyBtn',
-  'historyContextMenu', 'ctxQuoteBtn', 'ctxOpenFolderBtn', 'ctxDeleteBtn',
+  'historyContextMenu', 'ctxForkBtn', 'ctxQuoteBtn', 'ctxOpenFolderBtn', 'ctxDeleteBtn',
   'confirmDeleteModal', 'deleteTargetSummary', 'deleteFolderBox', 'deleteFolderInfo', 'deleteWorkspaceCheck', 'deleteCancelBtn', 'deleteConfirmBtn',
   'confirmRecallModal', 'recallModalTitle', 'recallTargetSummary', 'recallDetailBox', 'recallCancelBtn', 'recallConfirmBtn',
   'cleanupModal', 'cleanupSummaryText', 'cleanupFolderList', 'cleanupRefreshBtn', 'cleanupCancelBtn', 'cleanupConfirmBtn',
@@ -206,7 +206,7 @@ const translations = {
   heading: '\u732b\u732b\u7cd5\uff0c\u966a\u4f60\u804a\u5929\u4e5f\u5e2e\u4f60\u505a\u4e8b',
   subtitle: '\u672c\u5730 Qwen4 + DSH \u00b7 \u641c\u7d22 / \u6587\u4ef6 / \u89c6\u9891\u5de5\u5177',
   newConversation: '\u65b0\u5efa\u5bf9\u8bdd', send: '\u53d1\u9001', stop: '\u505c\u6b62',
-  minimizeToTray: '\u6700\u5c0f\u5316\u5230\u6258\u76d8',
+  hideChatWindow: '\u5207\u56de\u732b\u732b\u7cd5',
   restartApp: '\u91cd\u542f\u732b\u732b\u7cd5',
   quitApp: '\u5b8c\u5168\u5173\u95ed',
   attachFiles: '+ \u6dfb\u52a0\u9644\u4ef6',
@@ -962,6 +962,12 @@ function openHistoryContextMenu(item, clientX, clientY, anchorBtn = null) {
 
   const isSelf = item.id === renderedArchiveKey;
   const noDialogText = !(Number(item.messageCount) > 0);
+  if (elements.ctxForkBtn) {
+    elements.ctxForkBtn.disabled = Boolean(item.running) || noDialogText || selecting || sending;
+    elements.ctxForkBtn.title = item.running
+      ? '后台任务运行中，请先停止任务后再 Fork'
+      : (noDialogText ? '该对话暂无消息可 Fork' : '复制此对话的上下文与隔离工作区，生成可独立继续的新对话分支');
+  }
   elements.ctxQuoteBtn.disabled = isSelf || noDialogText || viewBusy || sending;
   elements.ctxQuoteBtn.title = isSelf
     ? '当前正在该对话中，可切换到其他对话后引用此对话'
@@ -2211,7 +2217,7 @@ function render(state) {
     : (blockedByLocalLimit
       ? `本地模型并发已达上限 (${localActiveCount}/${maxLocalConc})；可在设置调整并发数，或切换到远程模型并行提问…`
       : DEFAULT_PROMPT_PLACEHOLDER);
-  elements.minimizeToTray.disabled = state.shutdownPending;
+  if (elements.hideChatWindow) elements.hideChatWindow.disabled = state.shutdownPending;
   if (elements.restartApp) elements.restartApp.disabled = state.shutdownPending;
   if (elements.quitApp) elements.quitApp.disabled = state.shutdownPending;
   renderPendingReferences();
@@ -2589,7 +2595,7 @@ elements.newConversation.addEventListener('click', () => {
     render(nextState);
   }).catch(showError);
 });
-elements.minimizeToTray.addEventListener('click', () => window.dshChat.minimizeToTray().catch(showError));
+elements.hideChatWindow?.addEventListener('click', () => window.dshChat.hideChat().catch(showError));
 elements.restartApp?.addEventListener('click', () => {
   elements.restartApp.disabled = true;
   if (elements.quitApp) elements.quitApp.disabled = true;
@@ -2837,6 +2843,26 @@ document.addEventListener('keydown', (event) => {
 });
 elements.historyList.addEventListener('scroll', () => {
   if (!elements.historyContextMenu.hidden) closeHistoryContextMenu();
+});
+elements.ctxForkBtn?.addEventListener('click', async () => {
+  const target = contextMenuTarget;
+  closeHistoryContextMenu();
+  if (!target || selecting) return;
+  selecting = true;
+  elements.error.hidden = true;
+  saveDraftPromptForCurrent();
+  try {
+    const nextState = await window.dshChat.forkConversation(target.id);
+    selecting = false;
+    pendingAttachments = [];
+    renderPendingAttachments();
+    restoreDraftPromptForKey(nextState.archiveKey);
+    render(nextState);
+    elements.prompt.focus();
+  } catch (error) {
+    selecting = false;
+    showError(error);
+  }
 });
 elements.ctxQuoteBtn.addEventListener('click', async () => {
   const target = contextMenuTarget;

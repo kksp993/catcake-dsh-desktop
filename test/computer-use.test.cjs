@@ -25,6 +25,7 @@ const electronTreeSmoke = process.argv.includes('--electron-tree-smoke');
 const treeSmoke = electronTreeSmoke || process.argv.includes('--tree-smoke');
 const qqDiscovery = process.argv.includes('--qq-discovery');
 const slipwingSmoke = process.argv.includes('--slipwing-smoke');
+const skydiveSmoke = process.argv.includes('--skydive-smoke');
 const castSmoke = process.argv.includes('--cast-smoke');
 const nodeExecutable = castSmoke ? path.join(harnessDirectory, 'node_modules/node-win-x64/bin/node.exe') : process.execPath;
 const localVision = process.argv.includes('--local-vision');
@@ -107,6 +108,9 @@ if (qqDiscovery && (localVision || localChoices || !supportsComputerUse)) {
 }
 if (slipwingSmoke && (!supportsComputerUse || windowSmoke || castSmoke || localVision || localChoices || qqDiscovery)) {
   throw new Error('--slipwing-smoke requires Windows x64 and the loopback fixture only');
+}
+if (skydiveSmoke && (!supportsComputerUse || windowSmoke || castSmoke || localVision || localChoices || qqDiscovery || slipwingSmoke)) {
+  throw new Error('--skydive-smoke requires Windows x64 and the loopback fixture only');
 }
 if (castSmoke) {
   if (process.versions.electron) registerCastTests();
@@ -558,6 +562,8 @@ function registerTests(temporaryRoot = os.tmpdir()) {
     const pendingCalls = [];
     const approvals = [];
     const slipwingApprovals = [];
+    const skydiveApprovals = [];
+    let skydiveButton;
     let slipwingScript;
     let simulateMissingSlipwing = false;
     const castChecks = new Map();
@@ -614,6 +620,11 @@ function registerTests(temporaryRoot = os.tmpdir()) {
         .filter(part => part.type === 'image_url').map(part => part.image_url.url);
       const prompt = JSON.stringify(body.messages);
       const toolResult = messageText(toolMessage);
+      if (skydiveSmoke && toolMessage?.tool_call_id === 'call_private') {
+        skydiveButton = toolResult.match(/(#\d+) button [^\n]{0,12}CUA-Ready/)?.[1];
+        if (skydiveButton) pendingCalls.unshift({ id: 'call_press', name: 'mcp__openskydive__openskydive_act',
+          args: { lines: [`press ${skydiveButton}`] } });
+      }
       requests.push({ tools: body.tools?.map(tool => tool.function.name) || [], images,
         hasSkillDefinition: body.tools?.some(tool => tool.type === 'function' && tool.function.name === 'skill'),
         toolCallId: toolMessage?.tool_call_id,
@@ -676,6 +687,12 @@ function registerTests(temporaryRoot = os.tmpdir()) {
     const options = { dataDirectory, harnessDirectory, nodeExecutable };
     runner = new DshRunner({ ...options, providersStore, workspaceDirectory: dataDirectory,
       questionBridge: await bridge.start(), approveComputerUse: async request => {
+        if (request.skydiveRequest !== undefined) {
+          skydiveApprovals.push(request.skydiveRequest);
+          return skydiveSmoke && Boolean(fixture) && request.skydiveTarget === 'catcakecuafixture'
+            && (request.skydiveRequest === '读取 catcakecuafixture 的窗口截图和控件文字'
+              || (skydiveButton && request.skydiveRequest === `catcakecuafixture 后台指令：\npress ${skydiveButton}`));
+        }
         if (request.slipwingRequest !== undefined) {
           const parameters = JSON.parse(request.slipwingRequest);
           slipwingApprovals.push(parameters);
@@ -687,6 +704,12 @@ function registerTests(temporaryRoot = os.tmpdir()) {
       },
       prepareExtensions: async ({ run }) => {
         const environment = { DSH_HOME: path.join(dataDirectory, 'home'), DSH_TELEMETRY_DISABLED: '1' };
+        if (run.skydiveTarget) {
+          const extensions = await prepareExtensions({ dataDirectory, skydiveTarget: run.skydiveTarget,
+            connectors: { requireHarness: createRequire(path.join(harnessDirectory, 'package.json')) } });
+          extensions.environment = environment;
+          return extensions;
+        }
         if (!run.slipwingOnly) {
           return { patchPath, environment: { ...environment, CATCAKE_SLIPWING_HOME: path.join(dataDirectory, 'slipwing') }, close() {} };
         }
@@ -735,6 +758,35 @@ function registerTests(temporaryRoot = os.tmpdir()) {
     const inventory = await tools.getInventory();
     const provider = getProvider(inventory);
     const slipwing = inventory.entries.find(entry => entry.id === 'mcp-slipwing');
+    const skydive = inventory.entries.find(entry => entry.id === 'mcp-openskydive');
+    assert.equal(skydive.enabled, false);
+    if (skydiveSmoke) {
+      const prompt = '/skydive CatCakeCuaFixture.exe Read the fixture';
+      await assert.rejects(runner.send({ prompt, source: 'mobile' }), /仅限桌面/);
+      await runner.send({ prompt, source: 'desktop' });
+      await runner.completion;
+      assert.match(runner.state.messages.at(-1).text, /开启 Open Skydive/);
+      assert.equal(requests.length, 0);
+      await tools.toggleEntry({ entryId: skydive.id, disabled: false });
+      fixture = await startWindowFixture(dataDirectory, false, null);
+      const prefix = 'mcp__openskydive__openskydive_';
+      pendingCalls.push({ id: 'call_private', name: prefix + 'observe', args: {} },
+        { id: 'call_verify', name: prefix + 'observe', args: {} },
+        { id: 'call_declined', name: prefix + 'act', args: { lines: ['click 140 80'] } },
+        { id: 'call_stop', name: prefix + 'stop', args: {} });
+      const [first, observed, clicked, verified, declined, stopped] = await send('desktop', prompt);
+      assert.deepEqual(first.tools.sort(), ['act', 'observe', 'stop'].map(operation => prefix + operation));
+      assert.ok(observed.images.some(isInlineImage), observed.error || 'Missing private screenshot');
+      assert.ok(skydiveButton, 'Missing test button ID');
+      assert.ok(!clicked.error, clicked.error);
+      assert.ok(verified.verified, verified.error || 'The fixture button did not enter the verified state');
+      assert.equal(declined.toolCallId, 'call_declined');
+      assert.equal(stopped.toolCallId, 'call_stop');
+      assert.equal(skydiveApprovals.length, 4);
+      await fixture.stop();
+      fixture = undefined;
+      context.diagnostic('Private Open Skydive capture, click, fresh frame, refusal and stop in isolated DSH');
+    }
     assert.equal(slipwing.enabled, false);
     assert.equal(provider.enabled, true);
     assert.equal(provider.editable, true);
@@ -749,6 +801,7 @@ function registerTests(temporaryRoot = os.tmpdir()) {
       await checkCast('stopped');
     }
     const desktopTools = results.at(-1).tools;
+    assert.ok(!desktopTools.some(tool => tool.startsWith('mcp__openskydive__')));
     const isSlipwing = tool => tool.startsWith('mcp__slipwing__');
     assert.ok(!desktopTools.some(isSlipwing));
     assert.ok(!desktopTools.includes('run_code') && !desktopTools.includes('cua'));

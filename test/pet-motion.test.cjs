@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { test, before } = require('node:test');
 
 let registry, createRegistry, motionLibrary, createDirector, createWorkCycle, createMotionRuntime, createCssPlayer;
-let THREE, prepareClips, createMotionPlayer, selectClip;
+let THREE, prepareClips, createMotionPlayer, selectClip, createMeowSelector;
 
 before(async () => {
   ({ registry, createRegistry } = await import('../catcake/desktop/renderer/action-registry.js'));
@@ -13,6 +13,7 @@ before(async () => {
   ({ createMotionRuntime } = await import('../catcake/desktop/renderer/motion-runtime.js'));
   ({ createCssPlayer } = await import('../catcake/desktop/renderer/motion-2d.js'));
   ({ prepareClips, createMotionPlayer, selectClip } = await import('../catcake/desktop/renderer/motion-player.js'));
+  ({ createMeowSelector } = await import('../catcake/desktop/renderer/action-sound.js'));
   THREE = await import('../catcake/desktop/renderer/vendor/three/three.module.min.js');
 });
 
@@ -360,4 +361,64 @@ test('stale CSS animation promises cannot remove a newer preview of the same cla
   assert.equal(classes.size, 0);
   assert.throws(() => player.start({ css: registry.get('act-hop').css }, 3), /Missing animation/);
   assert.equal(classes.size, 0);
+});
+
+test('action-to-meow mappings validate presets, silence unmapped actions, and avoid consecutive repeats', () => {
+  assert.deepEqual(registry.get('act-wiggle').meows, ['preset3']);
+  assert.deepEqual(registry.get('act-tail-secret').meows, ['preset2']);
+  assert.deepEqual(registry.get('act-tail-tap').meows, ['preset6']);
+  assert.deepEqual(registry.get('act-tail-facepalm').meows, ['preset1']);
+  assert.deepEqual(registry.get('act-question').meows, ['preset1', 'preset4']);
+  assert.deepEqual(registry.get('idle-stretch').meows, ['preset1']);
+  assert.deepEqual(registry.get('idle-sleepy-nod').meows, ['preset7']);
+  assert.deepEqual(registry.get('idle-curl').meows, ['preset7']);
+  assert.equal(registry.get('act-duang').meows, undefined);
+
+  const badLib = structuredClone(motionLibrary);
+  badLib.actions.push({ ...registry.get('act-duang'), id: 'act-bad-meow', meows: ['preset9'] });
+  const checked = createRegistry(badLib);
+  assert.equal(checked.get('act-bad-meow'), undefined);
+  assert.ok(checked.issues.includes('Invalid action: act-bad-meow'));
+
+  const selector = createMeowSelector({ registry, random: () => 0 });
+  assert.equal(selector.selectSrc({ actionId: 'act-wiggle', source: 'click' }), 'meows/meow3.m4a');
+  assert.equal(selector.selectSrc({ actionId: 'idle-curl', source: 'idle' }), 'meows/meow7.m4a');
+  assert.equal(selector.selectSrc({ actionId: 'act-duang', source: 'click' }), null);
+  assert.equal(selector.selectSrc({ actionId: 'act-wiggle', source: 'click', soundEnabled: false }), null);
+
+  const firstQuestion = selector.selectSrc({ actionId: 'act-question', source: 'click' });
+  const secondQuestion = selector.selectSrc({ actionId: 'act-question', source: 'click' });
+  assert.equal(firstQuestion, 'meows/meow1.m4a');
+  assert.equal(secondQuestion, 'meows/meow4.m4a');
+  assert.equal(selector.selectSrc({ actionId: 'act-question', source: 'click' }), 'meows/meow1.m4a');
+
+  assert.equal(selector.selectSrc({ actionId: 'act-duang', source: 'click', meow: 'preset5' }), 'meows/meow5.m4a');
+  assert.equal(selector.selectSrc({ actionId: 'idle-sway', source: 'idle', meow: 'preset5' }), null);
+  assert.equal(
+    selector.selectSrc({ actionId: 'act-duang', source: 'social.poke', meow: 'custom', customMeowFile: 'my meow.m4a' }),
+    'meow://my%20meow.m4a',
+  );
+  assert.equal(
+    selector.selectSrc({ actionId: 'act-question', source: 'dsh.uncertain', meow: 'custom', customMeowFile: 'my meow.m4a' }),
+    null,
+  );
+});
+
+test('motion runtime emits onActionStart only when an action actually starts', async testContext => {
+  const { player } = makePlayer();
+  const started = [];
+  const runtime = createMotionRuntime({
+    director: createDirector({ registry }),
+    player2d: createCssPlayer({}),
+    player3d: { ...player, available: true, dragStart: () => {}, dragEnd: () => {} },
+    onActionStart: plan => started.push({ actionId: plan.actionId, source: plan.source }),
+  });
+  testContext.after(() => runtime.dispose());
+  assert.equal(runtime.dispatch({ type: 'click', id: 'act-wiggle' }).accepted, false);
+  assert.deepEqual(started, []);
+  runtime.updateContext({ configured: true, dnd: true });
+  assert.equal(runtime.dispatch({ type: 'dsh.uncertain' }).accepted, false);
+  assert.deepEqual(started, []);
+  assert.equal(runtime.dispatch({ type: 'click', id: 'act-wiggle' }).accepted, true);
+  assert.deepEqual(started, [{ actionId: 'act-wiggle', source: 'click' }]);
 });

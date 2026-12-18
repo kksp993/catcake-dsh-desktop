@@ -410,6 +410,11 @@ function showDesktopPet() {
   petWin.showInactive();
 }
 
+function prepareDesktopPetForChatHide() {
+  desktopPetHidden = false;
+  if (edgeHide?.tucked) edgeHide.undock({ show: false });
+}
+
 function bindPetToChat(chat) {
   sidebarBounds = null;
   const enterSidebar = () => {
@@ -533,7 +538,7 @@ function getAllowedSocialOrigin() {
   }
 }
 
-module.exports = { isMinimizedToTray, minimizeToTray, restorePetOnLaunch, bindPetToChat, layoutSidebarPet, interactWithSidebarPet,
+module.exports = { isMinimizedToTray, minimizeToTray, restorePetOnLaunch, prepareDesktopPetForChatHide, bindPetToChat, layoutSidebarPet, interactWithSidebarPet,
   updatePetState, notifyTaskCompleted, getAppearance, getAppIcon, getMaxSearchQueries, setMaxSearchQueries, getMaxLocalConcurrency, setMaxLocalConcurrency, getModelIdleUnloadMinutes, setModelIdleUnloadMinutes, getCompactionRatio, setCompactionRatio, getReasoningConfig, setReasoningConfig, getAllowedSocialOrigin };
 
 // 猫猫糕右键菜单 / 状态栏托盘菜单（内容一致）

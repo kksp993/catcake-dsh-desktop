@@ -5,7 +5,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { DshAuthEvidenceStore } = require('./dsh-auth-evidence.cjs');
-const { hasBundledAnimator, hasBundledPreview, supportsComputerUse } = require('./dsh-computer-use.cjs');
+const { findSkydiveRoot, hasBundledAnimator, hasBundledPreview, supportsComputerUse } = require('./dsh-computer-use.cjs');
 const { SOURCE_PROBES } = require('./dsh-source-verification.cjs');
 const { resolveProxyEnvironment, augmentToolPath } = require('./dsh-proxy-env.cjs');
 
@@ -43,6 +43,10 @@ const WORKSPACE_TOOL_META = {
   'mcp-browser': {
     title: '隔离浏览器 MCP (browser)',
     description: '在独立的后台 Edge 会话中访问网页、截图与交互，不使用个人浏览器登录态。',
+  },
+  'mcp-openskydive': {
+    title: 'Open Skydive · 单应用 MCP',
+    description: '仅 /skydive 任务使用。逐次确认截图和后台指令，不继承 CUA 授权。',
   },
   'mcp-slipwing': {
     title: 'Slipwing · 后台操作 MCP',
@@ -123,6 +127,7 @@ const CONFIG_PROTECTED = new Set([
   'public-web-policy',
   'cua-windows',
   'mcp-slipwing',
+  'mcp-openskydive',
   'user-questions-bridge',
   'custom-system-prompt',
 ]);
@@ -439,6 +444,7 @@ function buildEntryView({ harnessDirectory, item, overrideMap }) {
   const evalState = evaluateCondition(item.disabled);
   const overrideEntry = overrideMap.get(item.id);
   const editable = !TOGGLE_PROTECTED.has(item.id) && (item.id !== 'cua-windows' || supportsComputerUse)
+    && (item.id !== 'mcp-openskydive' || Boolean(overrideEntry || findSkydiveRoot(harnessDirectory)))
     && (!slipwing || (supportsComputerUse && Boolean(pkgMeta)));
   const title = customMeta?.title || pkgMeta?.title || shortEntryName(item.id, item.name);
   const description = customMeta?.description || pkgMeta?.description || '';
@@ -828,6 +834,11 @@ class DshToolsService {
     if (entryId === 'cua-windows') {
       if (typeof disabled !== 'boolean') throw new Error('无效的电脑操控开关。');
       await this.updateComputerUsePreferences({ disabled });
+    } else if (entryId === 'mcp-openskydive') {
+      if (typeof disabled !== 'boolean' || (!disabled && !findSkydiveRoot(this.harnessDirectory))) {
+        throw new Error('请先安装 Open Skydive 0.1.3 Windows x64 版。');
+      }
+      this.updatePatchEntry(entryId, () => disabled ? null : { id: entryId, disabled: false });
     } else if (entryId === 'mcp-slipwing') {
       if (typeof disabled !== 'boolean' || !supportsComputerUse) throw new Error('Slipwing 需要 Windows x64。');
       this.updatePatchEntry(entryId, () => disabled ? null : { id: entryId, disabled: false });

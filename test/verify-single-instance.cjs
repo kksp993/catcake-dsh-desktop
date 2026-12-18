@@ -1383,9 +1383,15 @@ async function verifyTrayVisibility(tray, chat, pet) {
 
   await chat.webContents.executeJavaScript(`
     document.getElementById('prompt').value = 'Unsent tray test draft';
-    document.getElementById('minimizeToTray').click();
+    document.getElementById('hideChatWindow').click();
   `);
-  await waitFor(() => BrowserWindow.getAllWindows().every((window) => !window.isVisible()), 'chat button hides all windows');
+  await waitFor(() => !chat.isVisible() && pet.isVisible() && !chat.contentView.children.includes(pet.view), 'chat button hides chat window and returns pet to desktop');
+  chat.show();
+  await waitFor(() => chat.isVisible() && !pet.isVisible() && chat.contentView.children.includes(pet.view), 'reopening chat restores only the sidebar pet');
+  assert.equal(await chat.webContents.executeJavaScript("document.getElementById('prompt').value"), 'Unsent tray test draft');
+
+  await chat.webContents.executeJavaScript('window.dshChat.minimizeToTray()');
+  await waitFor(() => BrowserWindow.getAllWindows().every((window) => !window.isVisible()), 'tray IPC hides all windows');
   tray.emit('double-click');
   await waitFor(() => chat.isVisible() && !pet.isVisible() && chat.contentView.children.includes(pet.view), 'tray double-click restores only the sidebar pet');
   assert.equal(await chat.webContents.executeJavaScript("document.getElementById('prompt').value"), 'Unsent tray test draft');

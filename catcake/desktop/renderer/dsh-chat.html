@@ -28,7 +28,7 @@
         <span id="sidebarPetCaption" class="sidebar-pet-caption">点我互动 · 猫猫糕</span>
       </button>
       <div class="sidebar-window-actions">
-        <button id="minimizeToTray" type="button">最小化到托盘</button>
+        <button id="hideChatWindow" type="button" title="关闭对话窗，仅在桌面保留猫猫糕（双击猫猫糕可随时返回）">切回猫猫糕</button>
         <button id="restartApp" type="button" class="btn-restart-soft" title="重启猫猫糕并重新加载配置与本地环境">重启猫猫糕</button>
         <button id="quitApp" type="button" class="btn-quit-soft" title="退出应用并停止所有后台任务与托管模型">完全关闭</button>
       </div>
@@ -282,6 +282,7 @@
   </div>
 
   <div id="historyContextMenu" class="ctx-menu" role="menu" aria-label="历史对话操作" hidden>
+    <button type="button" id="ctxForkBtn" class="ctx-menu-item" role="menuitem">🌿 Fork 为新对话</button>
     <button type="button" id="ctxQuoteBtn" class="ctx-menu-item" role="menuitem">📌 引用到当前对话</button>
     <button type="button" id="ctxOpenFolderBtn" class="ctx-menu-item" role="menuitem">📂 打开隔离文件夹</button>
     <hr class="ctx-menu-sep">

@@ -51,6 +51,10 @@
       name: ./slipwing/desktop.mjs
       disabled: true
 
+    - id: mcp-openskydive
+      name: ./openskydive/desktop.mjs
+      disabled: true
+
     - id: tool-ask-user
       name: '@deepseek-ai/dsh-tool-ask-user'
 

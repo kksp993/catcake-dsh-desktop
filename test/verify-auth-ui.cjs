@@ -243,6 +243,16 @@ async function verifyComputerUseSettings(execute) {
   await expectSwitch('computerUseBrowser', true);
   await expectSwitch('computerUseDocuments', true);
   await expectSwitch('computerUseInput', true);
+  const skydiveInstalled = Boolean(require('../catcake/desktop/dsh-computer-use.cjs').findSkydiveRoot(
+    path.resolve(desktopDirectory, '../../runtime/qwen4-agent-harness')));
+  await expectSwitch('computerUseSkydive', false, !skydiveInstalled);
+  if (skydiveInstalled) {
+    await execute(`document.getElementById('computerUseSkydive').click()`);
+    await expectSwitch('computerUseSkydive', true);
+    await expectSwitch('computerUseApps', true);
+    await execute(`document.getElementById('computerUseSkydive').click()`);
+    await expectSwitch('computerUseSkydive', false);
+  }
   const slipwingInstalled = existsSync(path.resolve(desktopDirectory, '../../runtime/qwen4-agent-harness/slipwing/node_modules/slipwing/package.json'));
   await expectSwitch('computerUseSlipwing', false, !slipwingInstalled);
   if (slipwingInstalled) {
@@ -254,7 +264,7 @@ async function verifyComputerUseSettings(execute) {
   }
   assert.equal(await execute(`(() => {
     const controls = [...document.querySelectorAll('#panel-computer-use [role="switch"]')];
-    return controls.length === 5 && controls.every(control => control.labels[0]?.textContent.trim()
+    return controls.length === 6 && controls.every(control => control.labels[0]?.textContent.trim()
       && document.getElementById(control.getAttribute('aria-describedby'))?.textContent.trim());
   })()`), true, 'every computer-use switch has a label and description');
   assert.match(await execute(`document.getElementById('computerUseVision').textContent`),

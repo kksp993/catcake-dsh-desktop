@@ -143,12 +143,9 @@ async function readDshSessionSnapshot({ harnessDirectory, sessionId }) {
   }
 }
 
-async function rewindDshSession({ harnessDirectory, sessionId, atSeq }) {
+async function forkDshSessionAtSeq({ harnessDirectory, sessionId, atSeq = null, origin = 'rewind', cwd, skipIfLatest = false } = {}) {
   if (!sessionId || !VALID_SESSION_ID_RE.test(sessionId)) {
-    throw new Error('无效的 DSH 会话标识，无法回滚上下文。');
-  }
-  if (!Number.isSafeInteger(atSeq) || atSeq < 0) {
-    throw new Error('无效的 DSH 事件边界，无法回滚上下文。');
+    throw new Error('无效的 DSH 会话标识，无法分叉上下文。');
   }
   const opened = await openSessionPersistence(harnessDirectory);
   if (!opened) {
@@ -167,28 +164,33 @@ async function rewindDshSession({ harnessDirectory, sessionId, atSeq }) {
   } finally {
     await handle.close();
   }
-  if (atSeq >= events.length || events[atSeq]?.seq !== atSeq) {
-    throw new Error(`DSH 会话 ${sessionId} 中不存在事件序号 ${atSeq}，无法安全回滚。`);
+  if (events.length === 0) {
+    return { sessionId: null, forked: false, empty: true };
+  }
+  const resolvedSeq = atSeq === null || atSeq === undefined ? events.at(-1).seq : atSeq;
+  if (!Number.isSafeInteger(resolvedSeq) || resolvedSeq < 0 || resolvedSeq >= events.length || events[resolvedSeq]?.seq !== resolvedSeq) {
+    throw new Error(`DSH 会话 ${sessionId} 中不存在事件序号 ${resolvedSeq}，无法安全分叉。`);
   }
   const lastSeq = events.at(-1)?.seq;
-  if (lastSeq === atSeq) {
-    return { sessionId, forked: false, unchanged: true, boundarySeq: atSeq };
+  if (skipIfLatest && lastSeq === resolvedSeq) {
+    return { sessionId, forked: false, unchanged: true, boundarySeq: resolvedSeq };
   }
 
   const childId = `session-${randomUUID()}`;
-  const seed = modules.buildForkSeed(events, atSeq);
+  const seed = modules.buildForkSeed(events, resolvedSeq);
+  const resolvedCwd = typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd) : statResult.header.cwd;
   const childHeader = modules.buildSessionHeader(childId, {
-    ...(statResult.header.cwd !== undefined ? { cwd: statResult.header.cwd } : {}),
+    ...(resolvedCwd !== undefined ? { cwd: resolvedCwd } : {}),
     parentSession: statResult.header.id,
-    origin: 'rewind',
+    origin,
     isSeeded: true,
     ...(statResult.header.agentPreset !== undefined ? { agentPreset: statResult.header.agentPreset } : {}),
   });
   const childHandle = await persistence.create(childHeader, {
-    inheritedEventCount: atSeq + 1,
+    inheritedEventCount: resolvedSeq + 1,
     parentSource: {
       sessionId: statResult.header.id,
-      endSeq: Math.min(atSeq + 1, events.length),
+      endSeq: Math.min(resolvedSeq + 1, events.length),
       events: seed,
     },
   });
@@ -197,8 +199,33 @@ async function rewindDshSession({ harnessDirectory, sessionId, atSeq }) {
     sessionId: childId,
     forked: true,
     parentSessionId: statResult.header.id,
-    boundarySeq: atSeq,
+    boundarySeq: resolvedSeq,
   };
+}
+
+async function rewindDshSession({ harnessDirectory, sessionId, atSeq, cwd }) {
+  if (!Number.isSafeInteger(atSeq) || atSeq < 0) {
+    throw new Error('无效的 DSH 事件边界，无法回滚上下文。');
+  }
+  return forkDshSessionAtSeq({
+    harnessDirectory,
+    sessionId,
+    atSeq,
+    origin: 'rewind',
+    cwd,
+    skipIfLatest: true,
+  });
+}
+
+async function forkDshSession({ harnessDirectory, sessionId, cwd } = {}) {
+  return forkDshSessionAtSeq({
+    harnessDirectory,
+    sessionId,
+    atSeq: null,
+    origin: 'side',
+    cwd,
+    skipIfLatest: false,
+  });
 }
 
 function resolveTurnSpan(messages, messageId) {
@@ -298,6 +325,7 @@ module.exports = {
   extractDshSessionTurns,
   readDshSessionSnapshot,
   rewindDshSession,
+  forkDshSession,
   resolveTurnSpan,
   isLocalOnlyTurn,
   countLegacyDshTurns,

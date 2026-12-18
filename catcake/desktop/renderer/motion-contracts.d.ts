@@ -24,6 +24,7 @@ export interface ActionDefinition {
   desc?: string;
   pool: 'click' | 'idle';
   triggers: Trigger[];
+  meows?: readonly string[];
   weight: number;
   cooldownMs: number;
   clickBias?: 'curious' | 'repeated';

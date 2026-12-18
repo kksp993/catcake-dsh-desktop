@@ -85,13 +85,11 @@
     const name = await senderName(row.sender_id);
     if (row.kind === 'blink') {
       window.cakeMotion.dispatch({ type: 'social.poke' });
-      window.playMeow();
       window.cakeGlow(3000);
       emitBubble(`✨ ${name} 戳了戳你`, 4000);
       notify('桌宠猫猫糕', `${name} 向你发送了提醒`);
     } else {
       window.cakeMotion.dispatch({ type: 'social.message' });
-      window.playMeow();
       window.cakeGlow(2000);
       emitBubble(`${name}: ${row.content}`, 8000);
       notify(`桌宠猫猫糕 - ${name}`, row.content);

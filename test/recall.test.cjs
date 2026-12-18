@@ -387,4 +387,67 @@ test('chat HTML and JS wire user-only recall button and clean confirmRecallModal
 
   assert.match(preload, /inspectRecall:/);
   assert.match(preload, /recallConversation:/);
+  assert.match(preload, /forkConversation:/);
+  assert.match(html, /id="ctxForkBtn"/);
+  assert.match(js, /ctxForkBtn[\s\S]*?forkConversation\(target\.id\)/);
+});
+
+test('forkConversation clones messages, isolated workspace files, and forks DSH session cleanly', async (context) => {
+  const { runner, directory } = createFixture(context, '');
+  if (!linkHarnessDshModules(directory)) {
+    context.skip('DSH harness node_modules unavailable');
+    return;
+  }
+
+  const parentKey = runner.createArchiveKey();
+  const parentWorkspace = path.join(runner.getConversationsRoot(), parentKey);
+  fs.mkdirSync(path.join(parentWorkspace, 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(parentWorkspace, 'uploads', 'note.txt'), 'parent-attachment-content', 'utf8');
+  await seedRealDshSession(directory, 'session-fork-src-1', parentWorkspace, ['first question', 'second question']);
+
+  runner.state = {
+    ...runner.createIdleConversation(parentKey),
+    sessionId: 'session-fork-src-1',
+    workspaceDirectory: parentWorkspace,
+    messages: [
+      { id: 'u1', role: 'user', text: 'first question', time: 1000, checkpoint: { sessionId: 'session-fork-src-1', sessionSeq: 0, freshSession: true } },
+      { id: 'a1', role: 'assistant', text: 'reply-1', time: 1001 },
+      { id: 'u2', role: 'user', text: 'second question', time: 2000, checkpoint: { sessionId: 'session-fork-src-1', sessionSeq: 5 } },
+      { id: 'a2', role: 'assistant', text: 'reply-2', time: 2001 },
+    ],
+  };
+  runner.save();
+
+  const snapshot = await runner.forkConversation(parentKey);
+  assert.notEqual(snapshot.archiveKey, parentKey);
+  assert.equal(snapshot.messages.length, 4);
+  assert.notEqual(snapshot.sessionId, 'session-fork-src-1');
+  assert.match(snapshot.sessionId, /^session-/);
+
+  const forkedWorkspace = runner.resolveWorkspacePath(runner.state);
+  assert.notEqual(forkedWorkspace, parentWorkspace);
+  assert.equal(fs.readFileSync(path.join(forkedWorkspace, 'uploads', 'note.txt'), 'utf8'), 'parent-attachment-content');
+
+  // Modifying forked workspace file must not touch parent workspace.
+  fs.writeFileSync(path.join(forkedWorkspace, 'uploads', 'note.txt'), 'forked-modified', 'utf8');
+  assert.equal(fs.readFileSync(path.join(parentWorkspace, 'uploads', 'note.txt'), 'utf8'), 'parent-attachment-content');
+
+  // Forked DSH session must exist on disk, inherit all turns, and record forked workspace cwd.
+  const forkedSnap = await readDshSessionSnapshot({ harnessDirectory: directory, sessionId: snapshot.sessionId });
+  assert.ok(forkedSnap);
+  assert.equal(forkedSnap.header.parentSession, 'session-fork-src-1');
+  assert.equal(forkedSnap.header.origin, 'side');
+  assert.equal(path.resolve(forkedSnap.header.cwd), path.resolve(forkedWorkspace));
+  assert.equal(forkedSnap.turns.length, 2);
+
+  // Checkpoints on inherited turns must point to the forked session, never the parent.
+  assert.equal(runner.state.messages[0].checkpoint.sessionId, snapshot.sessionId);
+  assert.equal(runner.state.messages[2].checkpoint.sessionId, snapshot.sessionId);
+
+  const list = runner.listConversations();
+  const forkEntry = list.find((item) => item.id === snapshot.archiveKey);
+  const parentEntry = list.find((item) => item.id === parentKey);
+  assert.ok(forkEntry && parentEntry);
+  assert.equal(forkEntry.title, '分支 · first question');
+  assert.equal(parentEntry.title, 'first question');
 });

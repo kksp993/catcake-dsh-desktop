@@ -77,6 +77,20 @@ Test-Path .\runtime\qwen4-agent-harness\node_modules\@deepseek-ai\dsh\lib\bin.js
 
 首次可用无敏感内容的测试应用试用，例如「用电脑操作打开计算器，算出 27 × 36，读取显示结果后停止」。确认框默认拒绝，请核对应用和模型后再允许。自动化验收见 [Windows CUA 测试](test/README.md#windows-cua)。
 
+**可选：Open Skydive 单应用 MCP（Windows x64，默认关闭）**。使用 [Anil-matcha/open-skydive v0.1.3](https://github.com/Anil-matcha/open-skydive/releases/tag/v0.1.3) 的 `OpenSkydive-windows-x64.msi`。下载后用 `Get-FileHash` 核对 SHA256 为 `7fbf5d7600d1deca91ffb23b2d4436258bc81cc536190e7d2194d18cc02d993a`。可安装到默认的 `%ProgramFiles%\OpenSkydive`，也可在仓库根目录将已校验的包展开到项目本地（优先使用，不随 Git 分发）：
+
+```powershell
+$package = (Resolve-Path "$HOME\Downloads\OpenSkydive-windows-x64.msi").Path
+if ((Get-FileHash $package).Hash -ne '7fbf5d7600d1deca91ffb23b2d4436258bc81cc536190e7d2194d18cc02d993a') { throw 'SHA256 mismatch' }
+Start-Process msiexec.exe -Wait -ArgumentList "/a `"$package`" /qn TARGETDIR=`"$PWD\.local\openskydive`""
+```
+
+1. 重启猫糕或刷新工具清单，在「模型与设置 → 电脑操控 → 独立工具」开启 Open Skydive。使用支持图片输入的模型，不需要再配一套模型或单独启动 `serve`。
+2. 打开一个不含隐私数据的记事本窗口，保持可见。发送 `/skydive notepad 读取窗口中的文字，不要修改`。格式是 `/skydive 进程名 任务`，进程名可带 `.exe`，只支持英文字母、数字、点、下划线和连字符。也可用 `/openskydive`。每轮都要写前缀和目标，不携带附件、引用或上一轮会话。普通消息仍走原工具配置。
+3. 核对确认框，截图和控件文字会交给当前模型。后台操作按批确认，每批最多 5 条。优先按控件编号操作；坐标点击的成功回执不代表按钮生效，请核对回读结果。没有窗口、工具启动失败或权限被拒时，不会切换到全屏或其他工具。中断请在聊天点「停止」，或在原生客户端采集期间连按两次 Esc。
+
+DSH 官方 stdio MCP 客户端只加载上游 `observe`、`act`、`stop`。`openskydive/private_mcp.py` 让上游 MCP 使用本轮独立的 Windows `--private` 后台会话，避免 v0.1.3 无任务即退出和默认断线全屏采集。上游支持常驻单应用、断线拒绝的 MCP 后可移除该适配。不启用语音、Drive 或独立模型规划。可用 `node test/computer-use.test.cjs --skydive-smoke` 在临时 WinForms 窗口和本地模拟模型上验收；不代表第三方应用、不同 DPI 或真实模型都已验证。
+
 **可选：Slipwing 后台工具（Windows x64，默认关闭）**。在仓库根目录执行以下命令，按独立锁文件安装 `0.5.1`，不改变 DSH 的依赖。请保留 `--ignore-scripts`，避免给其他 Agent 安装技能；无需全局安装或执行 `slipwing setup`。
 
 ```powershell

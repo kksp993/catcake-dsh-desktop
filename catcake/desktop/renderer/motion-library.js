@@ -13,7 +13,7 @@ export const motionLibrary = {
       css: { className: 'act-duang', animationName: 'duang' },
     }, {
       id: 'act-wiggle', name: '吼一嗓子', desc: '鼓起劲来打招呼', pool: 'click',
-      triggers: ['click'], weight: 0.7, cooldownMs: 0,
+      triggers: ['click'], meows: ['preset3'], weight: 0.7, cooldownMs: 0,
       recipe: { body: { kind: 'clips', clips: ['Roar01AS', 'Roar01Loop', 'Roar01BS'], fallbackProc: 'act-wiggle' } },
       css: { className: 'act-wiggle', animationName: 'wiggle' },
     }, {
@@ -52,7 +52,7 @@ export const motionLibrary = {
       css: { className: 'act-recoil', animationName: 'recoil' },
     }, {
       id: 'act-tail-tap', name: '再戳？敲你哦', desc: '朝指针轻拍两下', pool: 'click', triggers: ['click'],
-      weight: 1, cooldownMs: 1800, clickBias: 'repeated',
+      meows: ['preset6'], weight: 1, cooldownMs: 1800, clickBias: 'repeated',
       recipe: { body: { kind: 'proc', procedure: 'act-tail-tap' } },
       css: { className: 'act-tail-tap', animationName: 'tailTap' },
     }, {
@@ -62,7 +62,7 @@ export const motionLibrary = {
       css: { className: 'act-tail-sweep', animationName: 'tailSweep' },
     }, {
       id: 'act-tail-secret', name: '尾巴先招了', desc: '扭过脸，尾尖冒心', pool: 'click', triggers: ['click', 'social.message'],
-      weight: 1, cooldownMs: 3800,
+      meows: ['preset2'], weight: 1, cooldownMs: 3800,
       recipe: { body: { kind: 'proc', procedure: 'act-tail-secret' } },
       css: { className: 'act-tail-secret', animationName: 'tailSecret' },
     }, {
@@ -77,17 +77,17 @@ export const motionLibrary = {
       css: { className: 'act-tail-scratch', animationName: 'tailScratch' },
     }, {
       id: 'act-tail-facepalm', name: '敲头捂脸', desc: '敲一下，闭眼捂住脸', pool: 'click', triggers: ['click', 'dsh.search-error'],
-      weight: .65, cooldownMs: 4800,
+      meows: ['preset1'], weight: .65, cooldownMs: 4800,
       recipe: { body: { kind: 'proc', procedure: 'act-tail-facepalm' }, expression: { key: 'CloseEye', startMs: 620, holdMs: 1000 } },
       css: { className: 'act-tail-facepalm', animationName: 'tailFacepalm' },
     }, {
       id: 'act-question', name: '歪头问号', desc: '被戳或没搜到时歪头', pool: 'click', triggers: ['click', 'dsh.uncertain'],
-      weight: 1.35, cooldownMs: 3500, clickBias: 'curious',
+      meows: ['preset1', 'preset4'], weight: 1.35, cooldownMs: 3500, clickBias: 'curious',
       recipe: { body: { kind: 'proc', procedure: 'act-question' } },
       css: { className: 'act-question', animationName: 'tailQuestion' },
     }, {
       id: 'idle-stretch', name: '伸懒腰', desc: '慢慢舒展身体', pool: 'idle',
-      triggers: ['idle'], weight: 1, cooldownMs: 0,
+      triggers: ['idle'], meows: ['preset1'], weight: 1, cooldownMs: 0,
       recipe: { body: { kind: 'proc', procedure: 'idle-stretch' } },
       css: { className: 'idle-stretch', animationName: 'idleStretch' },
     }, {
@@ -102,12 +102,12 @@ export const motionLibrary = {
       css: { className: 'idle-look', animationName: 'idleLook' },
     }, {
       id: 'idle-curl', name: '打盹', desc: '缩成一团小憩', pool: 'idle', restful: true,
-      triggers: ['idle'], weight: 0.55, cooldownMs: 0,
+      triggers: ['idle'], meows: ['preset7'], weight: 0.55, cooldownMs: 0,
       recipe: { body: { kind: 'proc', procedure: 'idle-curl' }, expression: { key: 'CloseEye', holdMs: 'body' } },
       css: { className: 'idle-curl', animationName: 'idleCurl' },
     }, {
       id: 'idle-sleepy-nod', name: '困倦点头', desc: '快睡着时又醒来', pool: 'idle', restful: true,
-      triggers: ['idle'], weight: 0.7, cooldownMs: 25000,
+      triggers: ['idle'], meows: ['preset7'], weight: 0.7, cooldownMs: 25000,
       recipe: { body: { kind: 'proc', procedure: 'idle-sleepy-nod' }, expression: { key: 'CloseEye', holdMs: 1660 } },
       css: { className: 'idle-sleepy-nod', animationName: 'sleepyNod' },
     },

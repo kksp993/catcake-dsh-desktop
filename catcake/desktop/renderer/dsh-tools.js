@@ -228,6 +228,9 @@ function renderComputerUseSettings() {
     button.setAttribute('aria-checked', String(Boolean(entry?.enabled)));
   }
   computerUseInput.disabled = busy || !appsEnabled;
+  document.getElementById('computerUseSkydiveHint').textContent = controlEntry('mcp-openskydive')?.editable
+    ? '先打开目标应用，再发送 /skydive notepad 读取窗口文字。仅本轮使用，需视觉模型；截图和后台指令逐次确认，不沿用 CUA 授权。'
+    : '需安装 Anil-matcha/open-skydive 0.1.3 Windows x64 版，安装后刷新。详见 DEPLOYMENT.md。';
   computerUseInput.setAttribute('aria-checked', String(appsEnabled && provider.config?.blockSystemInput === false));
   const unavailable = !uiState.inventory ? (busy ? '正在读取配置…' : '未能读取工具清单')
     : !provider?.editable ? 'Windows 控制不可用' : 'Windows 应用已关闭';
@@ -245,7 +248,7 @@ function renderComputerUseSettings() {
     : model.supportsImages === true ? `${modelName}：模型配置声明支持图像输入，本页未实测识别能力。`
       : `${modelName}：模型配置未声明支持图像输入。`;
   document.getElementById('computerUseVision').textContent = !appsEnabled && provider?.editable
-    ? `${unavailable}，无法通过电脑操控截取窗口。${imageSupport}` : imageSupport;
+    ? `${unavailable}，无法通过 CUA 截取窗口。${imageSupport}` : imageSupport;
 }
 
 for (const button of controlSwitches) {
@@ -1085,7 +1088,7 @@ function renderCard(entry) {
   titleSpan.textContent = entry.title || entry.id;
   titleRow.appendChild(titleSpan);
 
-  if (['computer-use', 'cua-windows', 'mcp-slipwing'].includes(entry.id)) {
+  if (['computer-use', 'cua-windows', 'mcp-slipwing', 'mcp-openskydive'].includes(entry.id)) {
     const experimentalBadge = document.createElement('span');
     experimentalBadge.className = 'experimentalBadge';
     experimentalBadge.textContent = '实验性';

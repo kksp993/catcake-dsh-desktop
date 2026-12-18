@@ -4,6 +4,7 @@ import { isTailMotion } from './motion-tail.js';
 const triggers = new Set(['click', 'idle', 'social.poke', 'social.message', 'dsh.start', 'dsh.tool', 'dsh.success',
   'dsh.search', 'dsh.uncertain', 'dsh.search-error']);
 const validId = /^(act|idle)-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const validMeow = /^preset[1-7]$/;
 const positive = value => Number.isFinite(value) && value > 0;
 
 function validCurve(channel, curve) {
@@ -39,6 +40,7 @@ function validAction(action, procedures) {
   return action.pool === pool && typeof action.name === 'string' && action.name.trim() &&
     (action.clickBias === undefined || ['curious', 'repeated'].includes(action.clickBias)) &&
     Array.isArray(action.triggers) && action.triggers.includes(pool) && action.triggers.every(trigger => triggers.has(trigger)) &&
+    (action.meows === undefined || (Array.isArray(action.meows) && action.meows.every(meow => typeof meow === 'string' && validMeow.test(meow)))) &&
     positive(action.weight) && Number.isFinite(action.cooldownMs) && action.cooldownMs >= 0 &&
     validId.test(action.css?.className) && typeof action.css.animationName === 'string' && /^[\w-]+$/.test(action.css.animationName) &&
     validRecipe(action.recipe, procedures) && Object.entries(action.overrides || {}).every(([trigger, recipe]) =>

@@ -7,6 +7,23 @@ const { isPrivateModel } = require('./dsh-memory.cjs');
 
 const supportsComputerUse = process.platform === 'win32' && process.arch === 'x64';
 
+function findSkydiveRoot(harnessDirectory) {
+  if (!supportsComputerUse) return '';
+  const candidates = [
+    path.resolve(harnessDirectory, '../../.local/openskydive/PFiles64/OpenSkydive'),
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'OpenSkydive'),
+  ];
+  return candidates.find(root => root && fs.existsSync(path.join(root, 'brain/python/python.exe'))
+    && fs.existsSync(path.join(root, 'bin/openskydive-windows.exe'))) || '';
+}
+
+function parseSkydiveTarget(prompt) {
+  if (!/^\/(?:open)?skydive\b/i.test(prompt)) return '';
+  const match = /^\/(?:open)?skydive\s+([a-z0-9_][a-z0-9_.-]{0,79})\s+\S/i.exec(prompt);
+  if (!match) throw new Error('请填写已打开的应用进程名和任务，例如 /skydive notepad 读取窗口文字');
+  return match[1].replace(/\.exe$/i, '').toLowerCase();
+}
+
 function hasBundledAnimator(harnessDirectory) {
   if (!supportsComputerUse || !harnessDirectory) return false;
   try {
@@ -217,10 +234,11 @@ function updateComputerUseActivity(record, event) {
 
 // DSH binds app grants to its session. Do not replay a session containing CUA
 // results or approvals under another model route or on behalf of a mobile user.
-function computerUseScope(active, slipwingOnly = false) {
+function computerUseScope(active, slipwingOnly = false, skydiveTarget = '') {
   const route = [active.providerId, active.modelId, active.apiModel, active.endpoint];
   // Switching to the restricted tool set must not replay an earlier computer-use skill.
   if (slipwingOnly) route.push('slipwing');
+  if (skydiveTarget) route.push('skydive', skydiveTarget);
   return createHash('sha256').update(JSON.stringify(route)).digest('hex');
 }
 
@@ -242,12 +260,14 @@ async function answerComputerUseApproval({ payload, run, isCurrent, approve, sig
   const [question] = payload.questions;
   const application = question?.id === 'cua-app-access';
   const slipwing = question?.id === 'slipwing-run';
+  const skydive = question?.id === 'openskydive-call' && Boolean(run.skydiveTarget);
+  const singleCall = slipwing || skydive;
   const systemInput = question?.id === 'cua-system-input';
   const intent = question?.intent;
   const applicationName = application ? cleanLabel(intent?.subject?.name) : undefined;
-  if (payload.questions.length !== 1 || (!application && !systemInput && !slipwing)
-      || intent?.kind !== 'approval' || intent.approve !== (slipwing ? 'Allow once' : 'Allow for this session') || intent.reject !== 'Deny'
-      || (slipwing && (typeof question.detail !== 'string' || !question.detail.trim() || question.detail.length > 2000))
+  if (payload.questions.length !== 1 || (!application && !systemInput && !singleCall) || (run.skydiveTarget && !skydive)
+      || intent?.kind !== 'approval' || intent.approve !== (singleCall ? 'Allow once' : 'Allow for this session') || intent.reject !== 'Deny'
+      || (singleCall && (typeof question.detail !== 'string' || !question.detail.trim() || question.detail.length > 2000))
       || (application && (!applicationName || applicationName.length > 256))) {
     throw new Error('Invalid computer use approval request.');
   }
@@ -265,6 +285,7 @@ async function answerComputerUseApproval({ payload, run, isCurrent, approve, sig
       approved = await approve({
         applicationName, signal,
         ...(slipwing ? { slipwingRequest: question.detail } : {}),
+        ...(skydive ? { skydiveRequest: question.detail, skydiveTarget: run.skydiveTarget } : {}),
         modelName: cleanLabel(run.active.displayName) || run.active.modelId,
         localModel: isPrivateModel(run.active),
       }) === true && canApprove();
@@ -275,6 +296,7 @@ async function answerComputerUseApproval({ payload, run, isCurrent, approve, sig
 }
 
 module.exports = {
+  parseSkydiveTarget, findSkydiveRoot,
   supportsComputerUse, computerUseScope, requestsSlipwing, answerComputerUseApproval, describeComputerUseActivity, updateComputerUseActivity,
   hasBundledAnimator, hasBundledPreview, createChatPreview,
 };

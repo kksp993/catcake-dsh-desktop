@@ -8,6 +8,7 @@ const VIDEO_ALLOWLIST = new Set([VIDEO_TOOL, 'ask_user_question']);
 const QQ_SEARCH = 'mcp__qq__search_messages';
 const QQ_ALLOWLIST = new Set([QQ_SEARCH]);
 const SLIPWING_ALLOWLIST = new Set(['mcp__slipwing__workflow_guide', 'mcp__slipwing__workflow_run']);
+const SKYDIVE_ALLOWLIST = new Set(['observe', 'act', 'stop'].map(operation => `mcp__openskydive__openskydive_${operation}`));
 const VIDEO_STEP_LIMIT = 6;
 const GENERAL_STEP_LIMIT = 96;
 const FAILURE_LIMIT = 3;
@@ -70,11 +71,11 @@ export function createFailureTracker() {
 
 export function apply(context) {
   const mode = process.env.CATCAKE_TOOL_POLICY;
-  if (!['video', 'general', 'qq', 'slipwing'].includes(mode)) return;
+  if (!['video', 'general', 'qq', 'slipwing', 'skydive'].includes(mode)) return;
   const videoOnly = mode === 'video';
   const qqOnly = mode === 'qq';
-  const slipwingOnly = mode === 'slipwing';
-  const allowed = qqOnly ? QQ_ALLOWLIST : videoOnly ? VIDEO_ALLOWLIST : slipwingOnly ? SLIPWING_ALLOWLIST : null;
+  const desktopTools = mode === 'skydive' ? SKYDIVE_ALLOWLIST : mode === 'slipwing' ? SLIPWING_ALLOWLIST : null;
+  const allowed = qqOnly ? QQ_ALLOWLIST : videoOnly ? VIDEO_ALLOWLIST : desktopTools;
   const trace = payload => process.stdout.write(`${JSON.stringify({ type: 'catcake_tool_policy', mode, ...payload })}\n`);
   context.on('agent/created', ({ agent }) => {
     const scopedTools = agent.ctx.tools;
@@ -112,10 +113,10 @@ export function apply(context) {
         if (!visible.includes(VIDEO_TOOL)) blocked = 'h3_unavailable';
         else if (visible.some(tool => !VIDEO_ALLOWLIST.has(tool))) blocked = 'unexpected_tools';
         else if (steps > VIDEO_STEP_LIMIT) blocked = 'video_step_limit';
-      } else if (slipwingOnly) {
+      } else if (desktopTools) {
         const visible = getVisibleToolNames();
-        if (visible.length !== SLIPWING_ALLOWLIST.size || visible.some(tool => !SLIPWING_ALLOWLIST.has(tool))) {
-          blocked = 'slipwing_unavailable';
+        if (visible.length !== desktopTools.size || visible.some(tool => !desktopTools.has(tool))) {
+          blocked = `${mode}_unavailable`;
         } else if (steps > GENERAL_STEP_LIMIT) blocked = 'step_limit';
       } else if (steps > GENERAL_STEP_LIMIT) blocked = 'step_limit';
       if (!blocked) return next();

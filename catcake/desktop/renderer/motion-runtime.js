@@ -1,4 +1,4 @@
-export function createMotionRuntime({ director, player3d, player2d, random = Math.random, diagnose = () => {} }) {
+export function createMotionRuntime({ director, player3d, player2d, random = Math.random, diagnose = () => {}, onActionStart = () => {} }) {
   const context = {
     configured: false, gesture: null, hidden: false, frozen: false, busy: false,
     reduced: false, dnd: false, enabledActions: null, enabledIdles: null,
@@ -33,6 +33,7 @@ export function createMotionRuntime({ director, player3d, player2d, random = Mat
     current = { plan, player, playId };
     director.commit(plan);
     diagnose('action.start', { playId, name: plan.actionId, source: plan.source });
+    onActionStart(plan);
     const finished = playback.catch(error => ({ playId, status: 'failed', reason: error.message })).then(result => {
       if (current?.playId === playId) current = null;
       diagnose('action.end', { ...result, name: plan.actionId });

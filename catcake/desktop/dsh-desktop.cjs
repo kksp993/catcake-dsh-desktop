@@ -853,6 +853,10 @@ function initializeDesktop() {
       pendingAttachments.clear();
       return chatState(runner.selectConversation(conversationId));
     },
+    'dsh:fork-conversation': async (conversationId) => {
+      pendingAttachments.clear();
+      return chatState(await runner.forkConversation(conversationId));
+    },
     'dsh:quote-conversation': (conversationId) => runner.quoteConversation(conversationId),
     'dsh:inspect-conversation-delete': (conversationId) => runner.inspectConversationDelete(conversationId),
     'dsh:delete-conversation': (payload) => {
@@ -1018,6 +1022,11 @@ function initializeDesktop() {
         registerCaptureWebContents: (id) => captureWebContentsIds.add(id),
         unregisterCaptureWebContents: (id) => captureWebContentsIds.delete(id),
       });
+    },
+    'dsh:hide-chat': () => {
+      if (quitting || shutdownPending || !chatWindow || chatWindow.isDestroyed()) return;
+      require('./main.js').prepareDesktopPetForChatHide?.();
+      chatWindow.close();
     },
     'dsh:minimize-to-tray': () => {
       if (!quitting && !shutdownPending) require('./main.js').minimizeToTray();
@@ -1403,7 +1412,8 @@ function initializeDesktop() {
         qqQuery: run.qqQuery,
         videoOnly: run.videoOnly,
         slipwingOnly: run.slipwingOnly,
-        videoRoute: run.qqQuery || run.slipwingOnly ? undefined : createVideoRoute(async (parameters, signal) => {
+        skydiveTarget: run.skydiveTarget,
+        videoRoute: run.qqQuery || run.slipwingOnly || run.skydiveTarget ? undefined : createVideoRoute(async (parameters, signal) => {
           if (!modelService) throw new Error('请通过猫糕托管模式启动');
           const job = prepareVideoJob(parameters);
           await Promise.all([assertPortAvailable(), assertVideoProbeAvailable(signal)]);
@@ -1423,8 +1433,8 @@ function initializeDesktop() {
           run.traceVideo?.(phase);
           if (phase === 'approval_requested') runner.publishVideoProgress(run, '等待桌面确认…');
         }, prompt),
-        hasActiveSearchAuth: !run.qqQuery && !run.slipwingOnly && Object.keys(searchAuthStore.environmentForDsh()).length > 0,
-        platformBackends: run.qqQuery || run.slipwingOnly ? undefined : connectorHub.sessions.platformBackends(),
+        hasActiveSearchAuth: !run.qqQuery && !run.slipwingOnly && !run.skydiveTarget && Object.keys(searchAuthStore.environmentForDsh()).length > 0,
+        platformBackends: run.qqQuery || run.slipwingOnly || run.skydiveTarget ? undefined : connectorHub.sessions.platformBackends(),
       }),
       questionBridge: bridgeInfo,
       approveComputerUse,

@@ -291,7 +291,7 @@
           <header class="settingsCardHead">
             <div>
               <h2 id="computerUseTitle">电脑操控 <span class="experimentalBadge">实验性</span></h2>
-              <p id="computerUseNotice">DSH CUA 和 Slipwing 在部分应用中可能响应缓慢、无法读取控件或发生误操作。请留意执行过程，必要时在聊天中点击「停止」。</p>
+              <p id="computerUseNotice">DSH CUA、Open Skydive 和 Slipwing 在部分应用中可能响应缓慢、无法读取控件或发生误操作。请留意执行过程，必要时在聊天中点击「停止」。</p>
             </div>
           </header>
           <article class="settingsCard">
@@ -344,6 +344,13 @@
               </div>
             </div>
             <div class="settingsCardBody">
+              <div class="fieldRow">
+                <div class="fieldLabel">
+                  <label for="computerUseSkydive">Open Skydive · 单应用 MCP</label>
+                  <p id="computerUseSkydiveHint">默认关闭。需安装 Open Skydive 0.1.3 Windows x64 版。</p>
+                </div>
+                <div class="fieldControl"><button type="button" class="switch" role="switch" aria-checked="false" aria-describedby="computerUseSkydiveHint" id="computerUseSkydive" data-control-entry="mcp-openskydive" disabled><span class="switchThumb"></span></button></div>
+              </div>
               <div class="fieldRow">
                 <div class="fieldLabel">
                   <label for="computerUseSlipwing">Slipwing · 后台操作 MCP</label>

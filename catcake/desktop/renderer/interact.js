@@ -101,7 +101,6 @@
     const pointer = event && { x: event.clientX / window.innerWidth, y: event.clientY / window.innerHeight };
     window.cakeAction(undefined, pointer);
     window.cakeGlow(1500);
-    window.playMeow();
     window.showPetBubble(randomPhrase(), 2000);
   }
   window.api.onPetInteract(interactWithPet);

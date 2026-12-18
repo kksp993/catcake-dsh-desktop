@@ -1876,6 +1876,11 @@
     if (lower === 'cua_run_code') {
       return { label: '电脑操作 (CUA)', target: '', known: true };
     }
+    if (lower.startsWith('mcp__openskydive__openskydive_')) {
+      const operation = lower.slice('mcp__openskydive__openskydive_'.length);
+      const labels = { observe: '读取应用截图', act: '后台操作', stop: '停止采集' };
+      if (Object.hasOwn(labels, operation)) return { label: 'Open Skydive', target: labels[operation], known: true };
+    }
     if (lower === 'mcp__slipwing__workflow_guide' || lower === 'mcp__slipwing__workflow_run') {
       return { label: 'Slipwing', target: lower.endsWith('__workflow_guide') ? '读取指南' : '后台工作流', known: true };
     }

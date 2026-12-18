@@ -1,6 +1,7 @@
 import { registry } from './action-registry.js';
 import { createDirector } from './action-director.js';
 import { createMotionRuntime } from './motion-runtime.js';
+import { createMeowSelector } from './action-sound.js';
 import { createCssPlayer } from './motion-2d.js';
 
 // 猫猫糕形象：加载选中的图片、流动轮廓光、随机动作、待机自动动作、猫叫
@@ -23,21 +24,23 @@ import { createCssPlayer } from './motion-2d.js';
     glowTimer = setTimeout(() => edgeGlow.classList.remove('on'), ms || 1500);
   };
 
-  // ---- 猫叫：7 个预设（meows/meow1~7.m4a）+ 用户自定义导入 ----
-  let meowCfg = { meow: 'preset1', customMeowFile: null, soundEnabled: true, _userData: '' };
+  // ---- 猫叫：按动作配音（一对多随机）+ 单一预设 / 自定义导入 ----
+  let meowCfg = { meow: 'auto', customMeowFile: null, soundEnabled: true, _userData: '' };
   const audioCache = {};
+  const meowSelector = createMeowSelector({ registry });
 
-  function meowSrc() {
-    if (meowCfg.meow === 'custom' && meowCfg.customMeowFile) {
-      return 'meow://' + encodeURIComponent(meowCfg.customMeowFile);
+  function stopCachedMeows(exceptSrc = null) {
+    for (const [key, audio] of Object.entries(audioCache)) {
+      if (key === exceptSrc) continue;
+      audio.pause();
+      audio.currentTime = 0;
     }
-    const n = String(meowCfg.meow || 'preset1').replace('preset', '');
-    return `meows/meow${n}.m4a`;
   }
 
-  window.playMeow = function () {
-    if (!meowCfg.soundEnabled) return;
-    const src = meowSrc();
+  window.playMeow = function (actionId, source = 'click') {
+    const src = meowSelector.selectSrc({ actionId, source, ...meowCfg });
+    if (!src) return;
+    stopCachedMeows(src);
     let a = audioCache[src];
     if (!a) {
       a = new Audio(src);
@@ -51,14 +54,12 @@ import { createCssPlayer } from './motion-2d.js';
   async function loadMeowCfg() {
     const cfg = await window.api.getConfig();
     meowCfg = {
-      meow: cfg.meow || 'preset1',
+      meow: cfg.meow || 'auto',
       customMeowFile: cfg.customMeowFile,
       soundEnabled: cfg.soundEnabled !== false,
       _userData: cfg._userData,
     };
-    if (!meowCfg.soundEnabled) {
-      for (const a of Object.values(audioCache)) { a.pause(); a.currentTime = 0; }
-    }
+    if (!meowCfg.soundEnabled) stopCachedMeows();
   }
   loadMeowCfg();
   window.api.onPrefsChanged(loadMeowCfg);
@@ -67,6 +68,7 @@ import { createCssPlayer } from './motion-2d.js';
   const motion = createMotionRuntime({
     director: createDirector({ registry }), player3d: window.pet3d,
     player2d, diagnose: window.diagEvent,
+    onActionStart: plan => window.playMeow(plan.actionId, plan.source),
   });
   window.cakeMotion = motion;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
